@@ -1,0 +1,117 @@
+// Server dell'app: serve i file di /app dal repository e gestisce foto e punti.
+// Binding: DB (D1), FOTO (KV), CODICE e CODICE_ARBITRO (segreti).
+const REPO = 'https://raw.githubusercontent.com/giovanninidavid/Venezia-2027/main/app';
+const TIPI = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
+const SQUADRE = ['maschi', 'femmine'];
+const UUID = /^[0-9a-f-]{36}$/;
+const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+
+async function uguali(a, b) {
+  const h = s => crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  const [x, y] = await Promise.all([h(a), h(b)]);
+  return crypto.subtle.timingSafeEqual(x, y);
+}
+
+async function contenuti(env) {
+  const r = await env.DB.prepare("SELECT v FROM meta WHERE k='contenuti'").first();
+  return r ? JSON.parse(r.v) : { leoni: [] };
+}
+
+// Primo 2 punti (4 se il libro e' chiuso), secondo 1.
+export function classifica(leoni, foto) {
+  const punti = { maschi: 0, femmine: 0 }, voci = [];
+  for (const l of leoni) {
+    const prime = SQUADRE.map(s => foto.filter(f => f.ok && f.leone === l.id && f.squadra === s).sort((a, b) => a.ts - b.ts)[0]).filter(Boolean).sort((a, b) => a.ts - b.ts);
+    prime.forEach((f, i) => {
+      const p = i ? 1 : l.chiuso ? 4 : 2;
+      punti[f.squadra] += p;
+      voci.push({ leone: l.id, squadra: f.squadra, foto: f.id, punti: p, ts: f.ts });
+    });
+  }
+  return { punti, voci };
+}
+
+async function stato(env, squadra, arbitro) {
+  const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,squadra,chi,ts,tardi,ok FROM foto ORDER BY ts').all(), env.DB.prepare('SELECT id,nome,chiuso FROM leoni ORDER BY ts').all()]);
+  const corr = Object.fromEntries(l.results.map(x => [x.id, x]));
+  const leoni = [
+    ...c.leoni.map(x => ({ id: x.id, chiuso: corr[x.id] ? !!corr[x.id].chiuso : !!x.chiuso })),
+    ...l.results.filter(x => x.nome).map(x => ({ id: x.id, nome: x.nome, chiuso: !!x.chiuso })),
+  ];
+  const trovato = id => f.results.some(x => x.ok && x.leone === id && x.squadra === squadra);
+  const vede = id => arbitro || trovato(id);
+  return {
+    ora: Date.now(), ...classifica(leoni, f.results), foto: f.results,
+    leoni: leoni.map(x => vede(x.id) || x.nome ? x : { id: x.id }),
+    soluzioni: Object.fromEntries(c.leoni.filter(x => vede(x.id)).map(x => [x.id, x.soluzione])),
+  };
+}
+
+async function carica(req, env, q) {
+  const id = q.get('id') || '', leone = q.get('leone') || '', squadra = q.get('squadra'), chi = (q.get('chi') || '').slice(0, 20), nome = (q.get('nome') || '').trim().slice(0, 60);
+  const eta = Math.min(Math.max(Number(q.get('eta')) || 0, 0), 3 * 864e5);
+  if (!UUID.test(id) || !SQUADRE.includes(squadra)) return json({ errore: 'Dati mancanti' }, 400);
+  if (Number(req.headers.get('content-length')) > 2e6) return json({ errore: 'Foto troppo grande' }, 413);
+  const base = (await contenuti(env)).leoni.some(x => x.id === leone);
+  const extra = !base && await env.DB.prepare('SELECT 1 FROM leoni WHERE id=? AND nome IS NOT NULL').bind(leone).first();
+  if (!base && !extra && !(UUID.test(leone) && nome)) return json({ errore: 'Leone sconosciuto' }, 400);
+  const dati = await req.arrayBuffer();
+  const b = new Uint8Array(dati);
+  if (dati.byteLength > 2e6 || b[0] !== 0xff || b[1] !== 0xd8) return json({ errore: 'Serve una foto JPEG' }, 400);
+  const ts = Date.now() - Math.round(eta);
+  await env.FOTO.put(id, dati);
+  const cmd = [];
+  if (!base && !extra) cmd.push(env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(leone, nome, q.get('chiuso') === '1' ? 1 : 0, ts));
+  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok) VALUES(?,?,?,?,?,?,1)').bind(id, leone, squadra, chi, ts, eta > 60000 ? 1 : 0));
+  await env.DB.batch(cmd);
+  return json({ ok: true, ts });
+}
+
+async function comanda(req, env) {
+  const { azione, id, valore } = await req.json();
+  if (azione === 'valida') await env.DB.prepare('UPDATE foto SET ok=? WHERE id=?').bind(valore ? 1 : 0, id).run();
+  else if (azione === 'chiuso') await env.DB.prepare('INSERT INTO leoni(id,nome,chiuso,ts) VALUES(?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET chiuso=excluded.chiuso').bind(String(id), valore ? 1 : 0, Date.now()).run();
+  else if (azione === 'azzera') {
+    const f = await env.DB.prepare('SELECT id FROM foto LIMIT 900').all();
+    await env.DB.batch([env.DB.prepare('DELETE FROM foto'), env.DB.prepare('DELETE FROM leoni')]);
+    await Promise.all(f.results.map(x => env.FOTO.delete(x.id)));
+  } else return json({ errore: 'Comando sconosciuto' }, 400);
+  return json({ ok: true });
+}
+
+async function statico(path) {
+  if (path === '/') path = '/index.html';
+  const est = path.split('.').pop();
+  if (!/^\/[\w\/-]+\.\w+$/.test(path) || !TIPI[est]) return new Response('Non trovato', { status: 404 });
+  const r = await fetch(REPO + path, { cf: { cacheTtlByStatus: { '200-299': 120, '400-599': 0 } } });
+  if (!r.ok) return new Response('Non trovato', { status: r.status === 404 ? 404 : 502 });
+  return new Response(r.body, { headers: { 'content-type': TIPI[est], 'cache-control': 'no-cache', 'x-robots-tag': 'noindex', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url), p = url.pathname;
+    try {
+      if (!p.startsWith('/api/')) return req.method === 'GET' ? await statico(p) : json({ errore: 'No' }, 405);
+      const cod = req.headers.get('x-codice') || '';
+      const arbitro = await uguali(cod, env.CODICE_ARBITRO);
+      if (!arbitro && !await uguali(cod, env.CODICE)) return json({ errore: 'Codice sbagliato' }, 401);
+      if (req.method === 'GET' && p === '/api/contenuti') {
+        const c = await contenuti(env);
+        for (const l of c.leoni) { delete l.soluzione; delete l.chiuso; }
+        return json({ ...c, arbitro });
+      }
+      if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, url.searchParams.get('squadra'), arbitro));
+      if (req.method === 'POST' && p === '/api/foto') return await carica(req, env, url.searchParams);
+      if (req.method === 'GET' && UUID.test(p.slice(10)) && p.startsWith('/api/foto/')) {
+        const f = await env.FOTO.get(p.slice(10), 'stream');
+        return f ? new Response(f, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800' } }) : json({ errore: 'Foto non trovata' }, 404);
+      }
+      if (req.method === 'POST' && p === '/api/arbitro') return arbitro ? await comanda(req, env) : json({ errore: 'Solo l’arbitro' }, 403);
+      return json({ errore: 'Non trovato' }, 404);
+    } catch (e) {
+      console.error(JSON.stringify({ percorso: p, errore: String(e) }));
+      return json({ errore: 'Errore del server' }, 500);
+    }
+  },
+};
