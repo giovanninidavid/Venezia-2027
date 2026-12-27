@@ -64,11 +64,25 @@ function entra(msg) {
   main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1><p>${es(msg || 'Scrivi il codice di famiglia per entrare.')}</p><form><label>Codice<input class="campo" name="c" autocapitalize="characters" autocomplete="off" required></label><button class="b largo">Entra</button></form>${GES}`;
   $('form').onsubmit = e => { e.preventDefault(); codice = e.target.c.value.trim().toUpperCase(); avvia(true); };
 }
+const piano = t => t.trim().toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
+async function entraCome(p) { io = p; mem.set('io', io); await aggiorna(); benvenuto(); }
 function scegli() {
-  nav.hidden = true;
-  const p = C.persone.filter(x => C.arbitro ? x.arbitro : !x.arbitro);
-  main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Chi sei?</h1>${p.map((x, i) => `<button class="b largo ${x.squadra || 'vuoto'}" data-p="${i}">${es(x.nome)}${x.squadra ? ' · ' + x.squadra : ''}</button>`).join('')}${GES}`;
-  main.querySelectorAll('[data-p]').forEach(b => b.onclick = async () => { io = p[b.dataset.p]; mem.set('io', io); await aggiorna(); mostra(); });
+  nav.hidden = true; scrollTo(0, 0);
+  if (C.arbitro) return entraCome(C.persone.find(x => x.arbitro));
+  main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Chi sei?</h1><form><label>Scrivi il tuo nome<input class="campo" name="n" autocomplete="off" autocapitalize="words" maxlength="20" required></label><p id="risp" role="alert"></p><button class="b largo">Avanti</button></form>${GES}`;
+  $('form').onsubmit = e => {
+    e.preventDefault();
+    const n = piano(e.target.n.value), p = C.persone.find(x => piano(x.nome) === n);
+    if (!p) $('#risp').textContent = 'Questo nome non è nell’elenco. Controlla come l’hai scritto.';
+    else if (p.solo) $('#risp').textContent = p.solo;
+    else entraCome(p);
+  };
+}
+function benvenuto() {
+  if (!io.saluto || mem.get('visto') === io.nome) return mostra();
+  const v = io.saluto; nav.hidden = true; scrollTo(0, 0);
+  main.innerHTML = `<div class="festa ${io.squadra || ''}"><img src="/img/icona.png" alt="" width="132" height="132"><h1>${es(v.titolo)}</h1><p class="grado">${es(v.grado)}</p><p>${es(v.testo)}</p></div>${io.squadra ? `<h2>Come si gioca</h2>${C.regole}` : ''}<button class="b oro largo" id="via">${io.squadra ? 'Inizia la caccia' : 'Entra'}</button>`;
+  $('#via').onclick = () => { mem.set('visto', io.nome); vista = io.squadra ? 'leoni' : 'giorni'; scrollTo(0, 0); mostra(); };
 }
 async function avvia(nuovo) {
   if (!codice) return entra();
@@ -76,7 +90,7 @@ async function avvia(nuovo) {
   catch (e) { if (e.stato === 401) return entra('Codice sbagliato, riprova.'); if (!C || nuovo) return entra('Non c’è rete. Riprova tra poco.'); }
   const atteso = C.persone.find(x => x.nome === io?.nome && !!x.arbitro === !!C.arbitro);
   if (!atteso) { io = null; return scegli(); }
-  io = atteso; await aggiorna(); mostra(); svuota().then(ridisegnaGioco);
+  io = atteso; mem.set('io', io); await aggiorna(); benvenuto(); svuota().then(ridisegnaGioco);
 }
 
 /* Navigazione */
@@ -161,7 +175,7 @@ function vCibo() {
 }
 function vInfo() {
   main.innerHTML = `<img class="grande" src="/img/rialto.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1>${C.info.map((x, i) => `<details ${i ? '' : 'open'}><summary>${es(x.titolo)}</summary>${x.html}</details>`).join('')}<p style="margin-top:20px">Su questo telefono: <b>${es(io.nome)}</b></p><button class="b vuoto" id="cambia">Cambia persona</button>${GES}`;
-  $('#cambia').onclick = () => { io = null; mem.set('io', null); scegli(); };
+  $('#cambia').onclick = () => { io = null; mem.set('io', null); mem.set('visto', null); scegli(); };
 }
 
 /* Gioco */
