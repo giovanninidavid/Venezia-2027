@@ -1,5 +1,5 @@
 // Server dell'app: serve i file di /app dal repository e gestisce foto e punti.
-// Binding: DB (D1), FOTO (KV), CODICE, CODICE_ARBITRO e CODICE_ALBUM (segreti).
+// Binding: DB (D1), FOTO (KV), CODICI (un codice per persona), CODICE_ARBITRO e CODICE_ALBUM (segreti).
 const REPO = 'https://raw.githubusercontent.com/giovanninidavid/Venezia-2027/main/app';
 const TIPI = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const SQUADRE = ['maschi', 'femmine'];
@@ -31,13 +31,21 @@ export function classifica(leoni, foto) {
   return { punti, voci };
 }
 
+// Chi e' lo decide il codice del suo link, non quello che manda il telefono.
+async function persona(env, cod) {
+  let nome = null;
+  for (const [n, c] of Object.entries(JSON.parse(env.CODICI))) if (await uguali(cod, c)) nome = n;
+  return nome && (await contenuti(env)).persone.find(x => x.nome === nome && !x.arbitro);
+}
+
 async function stato(env, squadra, arbitro) {
-  const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,squadra,chi,ts,tardi,ok FROM foto ORDER BY ts').all(), env.DB.prepare('SELECT id,nome,chiuso FROM leoni ORDER BY ts').all()]);
+  const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec FROM foto ORDER BY ts').all(), env.DB.prepare('SELECT id,nome,chiuso FROM leoni ORDER BY ts').all()]);
   const corr = Object.fromEntries(l.results.map(x => [x.id, x]));
   const leoni = [
     ...c.leoni.map(x => ({ id: x.id, chiuso: corr[x.id] ? !!corr[x.id].chiuso : !!x.chiuso })),
     ...l.results.filter(x => x.nome).map(x => ({ id: x.id, nome: x.nome, chiuso: !!x.chiuso })),
   ];
+  if (!arbitro) for (const x of f.results) { delete x.lat; delete x.lon; delete x.prec; }
   const trovato = id => f.results.some(x => x.ok && x.leone === id && x.squadra === squadra);
   const vede = id => arbitro || trovato(id);
   return {
@@ -47,10 +55,13 @@ async function stato(env, squadra, arbitro) {
   };
 }
 
-async function carica(req, env, q) {
-  const id = q.get('id') || '', leone = q.get('leone') || '', squadra = q.get('squadra'), chi = (q.get('chi') || '').slice(0, 20), nome = (q.get('nome') || '').trim().slice(0, 60);
+async function carica(req, env, q, io) {
+  if (io && (!io.squadra || io.vedetta)) return json({ errore: 'Fotografano solo i capitani' }, 403);
+  const id = q.get('id') || '', leone = q.get('leone') || '', squadra = io ? io.squadra : q.get('squadra'), chi = io ? io.nome : 'David', nome = (q.get('nome') || '').trim().slice(0, 60);
   const eta = Math.min(Math.max(Number(q.get('eta')) || 0, 0), 3 * 864e5);
   if (!UUID.test(id) || !SQUADRE.includes(squadra)) return json({ errore: 'Dati mancanti' }, 400);
+  const [lat, lon, prec] = ['lat', 'lon', 'prec'].map(k => q.has(k) ? Number(q.get(k)) : NaN);
+  const pos = Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lat, lon, Number.isFinite(prec) ? Math.round(prec) : null] : [null, null, null];
   if (Number(req.headers.get('content-length')) > 2e6) return json({ errore: 'Foto troppo grande' }, 413);
   const base = (await contenuti(env)).leoni.some(x => x.id === leone);
   const extra = !base && await env.DB.prepare('SELECT 1 FROM leoni WHERE id=? AND nome IS NOT NULL').bind(leone).first();
@@ -62,13 +73,13 @@ async function carica(req, env, q) {
   await env.FOTO.put(id, dati);
   const cmd = [];
   if (!base && !extra) cmd.push(env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(leone, nome, q.get('chiuso') === '1' ? 1 : 0, ts));
-  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok) VALUES(?,?,?,?,?,?,1)').bind(id, leone, squadra, chi, ts, eta > 60000 ? 1 : 0));
+  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec) VALUES(?,?,?,?,?,?,1,?,?,?)').bind(id, leone, squadra, chi, ts, eta > 60000 ? 1 : 0, ...pos));
   await env.DB.batch(cmd);
   return json({ ok: true, ts });
 }
 
 // Album: nel corpo prima la miniatura (lunga q.mini byte), poi la foto.
-async function caricaAlbum(req, env, q) {
+async function caricaAlbum(req, env, q, chi) {
   const id = q.get('id') || '', n = Number(q.get('mini')) || 0, adesso = Date.now();
   if (!UUID.test(id)) return json({ errore: 'Dati mancanti' }, 400);
   if (Number(req.headers.get('content-length')) > 3e6) return json({ errore: 'Foto troppo grande' }, 413);
@@ -77,13 +88,13 @@ async function caricaAlbum(req, env, q) {
   let ts = Math.round(Number(q.get('ts')));
   if (!(ts > 1577836800000 && ts < adesso + 864e5)) ts = adesso;
   await Promise.all([env.FOTO.put(id, dati.slice(n)), env.FOTO.put('m-' + id, dati.slice(0, n))]);
-  await env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts) VALUES(?,?,?)').bind(id, (q.get('chi') || '').slice(0, 20), ts).run();
+  await env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts) VALUES(?,?,?)').bind(id, chi, ts).run();
   return json({ ok: true });
 }
 
-async function togliAlbum(env, q, arbitro) {
+async function togliAlbum(env, q, chi, arbitro) {
   const id = q.get('id') || '';
-  const r = await env.DB.prepare('DELETE FROM album WHERE id=? AND (chi=? OR ?)').bind(id, q.get('chi') || '', arbitro ? 1 : 0).run();
+  const r = await env.DB.prepare('DELETE FROM album WHERE id=? AND (chi=? OR ?)').bind(id, chi, arbitro ? 1 : 0).run();
   if (!r.meta.changes) return json({ errore: 'Può toglierla solo chi l’ha messa' }, 403);
   const gioco = await env.DB.prepare('SELECT 1 FROM foto WHERE id=?').bind(id).first();
   await Promise.all([env.FOTO.delete('m-' + id), gioco ? null : env.FOTO.delete(id)]);
@@ -127,7 +138,8 @@ export default {
       const cod = req.headers.get('x-codice') || '';
       const arbitro = await uguali(cod, env.CODICE_ARBITRO);
       const ospite = !arbitro && !!env.CODICE_ALBUM && await uguali(cod, env.CODICE_ALBUM);
-      if (!arbitro && !ospite && !await uguali(cod, env.CODICE)) return json({ errore: 'Codice sbagliato' }, 401);
+      const io = arbitro || ospite ? null : await persona(env, cod), chi = io ? io.nome : 'David';
+      if (!arbitro && !ospite && !io) return json({ errore: 'Codice sbagliato' }, 401);
       const idFoto = /^\/api\/(foto|mini)\//.test(p) && UUID.test(p.slice(10)) ? p.slice(10) : null;
       // I parenti vedono solo l'album, e solo quando l'arbitro lo apre.
       if (ospite) {
@@ -140,16 +152,16 @@ export default {
         const f = await env.DB.prepare('SELECT id,chi,ts,nota FROM album ORDER BY ts').all();
         return json({ foto: f.results, ...(arbitro ? { aperto: await condiviso(env), codice: env.CODICE_ALBUM } : {}) });
       }
-      if (req.method === 'POST' && p === '/api/album') return await caricaAlbum(req, env, url.searchParams);
-      if (req.method === 'POST' && p === '/api/album/togli') return await togliAlbum(env, url.searchParams, arbitro);
+      if (req.method === 'POST' && p === '/api/album') return await caricaAlbum(req, env, url.searchParams, chi);
+      if (req.method === 'POST' && p === '/api/album/togli') return await togliAlbum(env, url.searchParams, chi, arbitro);
       if (req.method === 'GET' && p === '/api/contenuti') {
         const c = await contenuti(env);
         if (!arbitro) delete c.segreto;
         for (const l of c.leoni) { delete l.soluzione; delete l.chiuso; }
-        return json({ ...c, arbitro });
+        return json({ ...c, persone: c.persone.filter(x => x.nome === chi), arbitro });
       }
-      if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, url.searchParams.get('squadra'), arbitro));
-      if (req.method === 'POST' && p === '/api/foto') return await carica(req, env, url.searchParams);
+      if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, io?.squadra, arbitro));
+      if (req.method === 'POST' && p === '/api/foto') return await carica(req, env, url.searchParams, io);
       if (req.method === 'GET' && idFoto) {
         const f = (p.startsWith('/api/mini/') && await env.FOTO.get('m-' + idFoto, 'stream')) || await env.FOTO.get(idFoto, 'stream');
         return f ? new Response(f, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800' } }) : json({ errore: 'Foto non trovata' }, 404);

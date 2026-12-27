@@ -13,7 +13,7 @@ const uuid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6] 
 
 function avviso(t) { const a = $('#avviso'); a.textContent = t; a.classList.add('su'); clearTimeout(avviso.t); avviso.t = setTimeout(() => a.classList.remove('su'), 3800); }
 async function api(p, o = {}) {
-  const r = await fetch('/api/' + p, { ...o, headers: { 'x-codice': encodeURIComponent(codice) } });
+  const r = await fetch('/api/' + p, { ...o, headers: { 'x-codice': encodeURIComponent(o.codice || codice) } });
   if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).errore || 'Errore'); e.stato = r.status; throw e; }
   return r;
 }
@@ -26,16 +26,18 @@ async function svuota() {
   if (inInvio) return; inInvio = true;
   try {
     for (const f of await op('readonly', s => s.getAll())) {
+      if (f.aspetta > Date.now()) continue;
       if (f.album) {
-        const q = new URLSearchParams({ id: f.id, chi: f.chi, ts: f.quando, mini: f.mini });
-        try { await api('album?' + q, { method: 'POST', body: f.dati }); }
+        const q = new URLSearchParams({ id: f.id, ts: f.quando, mini: f.mini });
+        try { await api('album?' + q, { method: 'POST', body: f.dati, codice: f.codice }); }
         catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; avviso(e.message); }
         await op('readwrite', s => s.delete(f.id));
         continue;
       }
-      const q = new URLSearchParams({ id: f.id, leone: f.leone, squadra: f.squadra, chi: f.chi, eta: Date.now() - f.quando });
+      const q = new URLSearchParams({ id: f.id, leone: f.leone, squadra: f.squadra, eta: Date.now() - f.quando });
+      if (f.pos) for (const k in f.pos) q.set(k, f.pos[k]);
       if (f.nome) { q.set('nome', f.nome); q.set('chiuso', f.chiuso ? 1 : 0); }
-      try { await api('foto?' + q, { method: 'POST', body: f.dati }); }
+      try { await api('foto?' + q, { method: 'POST', body: f.dati, codice: f.codice }); }
       catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; avviso(e.message); }
       await op('readwrite', s => s.delete(f.id));
     }
@@ -52,55 +54,49 @@ async function rimpicciolisci(file, lato = 1280, qual = .8) {
     const b = await new Promise(r => c.toBlob(r, 'image/jpeg', qual)); if (!b) throw 0; return b.arrayBuffer();
   } finally { URL.revokeObjectURL(u); }
 }
+// Posizione al momento della foto; se non arriva in fretta la foto parte senza.
+const posizione = () => Promise.race([
+  new Promise(ok => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude.toFixed(5), lon: p.coords.longitude.toFixed(5), prec: Math.round(p.coords.accuracy) }), () => ok(null), { enableHighAccuracy: true, maximumAge: 20000, timeout: 8000 }) : ok(null)),
+  new Promise(ok => setTimeout(ok, 9000, null)),
+]);
 async function invia(file, leone, squadra, extra) {
   const quando = Date.now();
   avviso('Carico la foto…');
+  const dove = posizione();
   let dati; try { dati = await rimpicciolisci(file); } catch { return avviso('Non riesco a leggere questa foto. Riprova.'); }
-  await op('readwrite', s => s.put({ id: uuid(), leone, squadra, chi: io.nome, quando, dati, ...extra }));
+  // Prima si salva la foto, poi si aggiunge la posizione: se l'app si chiude non si perde nulla.
+  const f = { id: uuid(), leone, squadra, codice, quando, dati, ...extra };
+  await op('readwrite', s => s.put({ ...f, aspetta: Date.now() + 12000 }));
+  const pos = await dove;
+  await op('readwrite', s => s.put({ ...f, pos }));
   await svuota(); await aggiorna(); disegna();
   avviso(coda.length ? 'Manca la rete: la foto parte da sola appena torna. L’ora è già salvata.' : 'Foto caricata!');
 }
 async function aggiorna() {
-  try { S = await (await api('stato?squadra=' + (io?.squadra || ''))).json(); mem.set('stato', S); return true; }
+  try { S = await (await api('stato')).json(); mem.set('stato', S); return true; }
   catch (e) { if (e.stato === 401) entra('Il codice non è più valido.'); return false; }
 }
 
 /* Ingresso */
 function entra(msg) {
   nav.hidden = true;
-  main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1><p>${es(msg || 'Scrivi il codice di famiglia per entrare.')}</p><form><label>Codice<input class="campo" name="c" autocapitalize="characters" autocomplete="off" required></label><button class="b largo">Entra</button></form>${GES}`;
+  main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1><p>${es(msg || 'Apri il tuo link personale, oppure scrivi qui il tuo codice.')}</p><form><label>Codice<input class="campo" name="c" autocapitalize="characters" autocomplete="off" required></label><button class="b largo">Entra</button></form>${GES}`;
   $('form').onsubmit = e => { e.preventDefault(); codice = e.target.c.value.trim().toUpperCase(); avvia(true); };
 }
 // Le vedette vedono la loro squadra ma non fotografano.
 const gioca = () => io.squadra && !io.vedetta;
-const piano = t => t.trim().toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
-async function entraCome(p) { io = p; mem.set('io', io); await aggiorna(); benvenuto(); }
-function scegli() {
-  nav.hidden = true; scrollTo(0, 0);
-  if (C.arbitro) return entraCome(C.persone.find(x => x.arbitro));
-  main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Chi sei?</h1><form><label>Scrivi il tuo nome<input class="campo" name="n" autocomplete="off" autocapitalize="words" maxlength="20" required></label><p id="risp" role="alert"></p><button class="b largo">Avanti</button></form>${GES}`;
-  $('form').onsubmit = e => {
-    e.preventDefault();
-    const n = piano(e.target.n.value), p = C.persone.find(x => piano(x.nome) === n);
-    if (!p) $('#risp').textContent = 'Questo nome non è nell’elenco. Controlla come l’hai scritto.';
-    else if (p.solo) $('#risp').textContent = p.solo;
-    else entraCome(p);
-  };
-}
 function benvenuto() {
   if (!io.saluto || mem.get('visto') === io.nome) return mostra();
   const v = io.saluto; nav.hidden = true; scrollTo(0, 0);
   main.innerHTML = `<div class="festa ${io.squadra || ''}"><img src="/img/icona.png" alt="" width="132" height="132"><h1>${es(v.titolo)}</h1><p class="grado">${es(v.grado)}</p><p>${es(v.testo)}</p></div>${io.squadra ? `${C.regole}` : ''}<button class="b oro largo" id="via">${gioca() ? 'Inizia il gioco' : io.vedetta ? 'Guarda la squadra' : 'Entra'}</button>`;
-  $('#via').onclick = () => { mem.set('visto', io.nome); vista = io.squadra ? 'leoni' : 'giorni'; scrollTo(0, 0); mostra(); };
+  $('#via').onclick = () => { if (gioca()) posizione(); mem.set('visto', io.nome); vista = io.squadra ? 'leoni' : 'giorni'; scrollTo(0, 0); mostra(); };
 }
 async function avvia(nuovo) {
   if (!codice) return entra();
   try { C = await (await api('contenuti')).json(); mem.set('contenuti', C); mem.set('codice', codice); }
-  catch (e) { if (e.stato === 403) return entra('L’album non è ancora aperto. Riprova più avanti.'); if (e.stato === 401) return entra('Codice sbagliato, riprova.'); if (!C || nuovo) return entra('Non c’è rete. Riprova tra poco.'); }
+  catch (e) { if (e.stato === 403) return entra('L’album non è ancora aperto. Riprova più avanti.'); if (e.stato === 401) return entra(nuovo ? 'Codice sbagliato, riprova.' : 'Questo link non vale più: serve quello nuovo.'); if (!C || nuovo) return entra('Non c’è rete. Riprova tra poco.'); }
   if (C.ospite) { nav.hidden = true; return vAlbum(); }
-  const atteso = C.persone.find(x => x.nome === io?.nome && !!x.arbitro === !!C.arbitro);
-  if (!atteso) { io = null; return scegli(); }
-  io = atteso; mem.set('io', io); await aggiorna(); benvenuto(); svuota().then(ridisegnaGioco);
+  io = C.persone[0]; mem.set('io', io); await aggiorna(); benvenuto(); svuota().then(ridisegnaGioco);
 }
 
 /* Navigazione */
@@ -182,8 +178,8 @@ function vCibo() {
   ${C.posti.map(p => `<div class="posto"><span class="ora">${es(p.quando)}</span><h3>${es(p.nome)}</h3><p>${es(p.dove)}</p>${p.nota ? `<p>${es(p.nota)}</p>` : ''}<div class="tasti">${p.tel ? `<a class="b vuoto" href="tel:${p.tel.replace(/\s/g, '')}">Chiama</a>` : ''}<a class="b vuoto" href="${strada(p.p)}" target="_blank" rel="noopener">Portami qui</a></div></div>`).join('')}`;
 }
 function vInfo() {
-  main.innerHTML = `<img class="grande" src="/img/rialto.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1>${C.info.map((x, i) => `<details ${i ? '' : 'open'}><summary>${es(x.titolo)}</summary>${x.html}</details>`).join('')}<p style="margin-top:20px">Su questo dispositivo: <b>${es(io.nome)}</b></p><button class="b vuoto" id="cambia">Cambia persona</button>${GES}`;
-  $('#cambia').onclick = () => { io = null; mem.set('io', null); mem.set('visto', null); scegli(); };
+  main.innerHTML = `<img class="grande" src="/img/rialto.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1>${C.info.map((x, i) => `<details ${i ? '' : 'open'}><summary>${es(x.titolo)}</summary>${x.html}</details>`).join('')}<p style="margin-top:20px">Su questo dispositivo: <b>${es(io.nome)}</b></p>${io.saluto ? '<button class="b vuoto" id="cambia">Rivedi il benvenuto</button>' : ''}${GES}`;
+  if ($('#cambia')) $('#cambia').onclick = () => { mem.set('visto', null); benvenuto(); };
 }
 
 /* Gioco */
@@ -196,11 +192,19 @@ async function metti(img) {
   catch { urlFoto.delete(id); }
 }
 const pulsante = (leone, sq, testo) => `<label class="b foto ${sq}">${testo}<input type="file" accept="image/*" capture="environment" data-l="${es(leone)}" data-q="${sq}"></label>`;
+// Solo per l'arbitro: quanto era lontana la foto dal leone.
+function distanza(f) {
+  if (!io.arbitro) return '';
+  if (f.lat == null) return '<br><small>Posizione non arrivata</small>';
+  const p = C.segreto?.dove[f.leone]?.p; if (!p) return '';
+  const m = Math.hypot((f.lat - p[0]) * 111200, (f.lon - p[1]) * 78000);
+  return `<br><small>${m > 200 + (f.prec || 0) ? `<b>Lontano dal leone: ${m > 1500 ? Math.round(m / 1000) + ' km' : Math.round(m / 10) * 10 + ' m'}</b>` : 'Scattata vicino al leone'}</small>`;
+}
 function carte(l, n) {
   const voci = S.voci.filter(v => v.leone === l.id), mia = io.squadra && voci.some(v => v.squadra === io.squadra), attesa = coda.filter(f => f.leone === l.id);
   const vede = io.arbitro || mia || !io.squadra && !l.tit;
   const mancano = (io.arbitro ? ['maschi', 'femmine'] : gioca() ? [io.squadra] : []).filter(q => !voci.some(v => v.squadra === q) && !attesa.some(f => f.squadra === q));
-  const righe = voci.map(v => { const f = S.foto.find(x => x.id === v.foto); return `<div class="esito">${vede ? `<button data-apri="${f.id}" aria-label="Apri la foto"><img data-f="${f.id}" alt=""></button>` : '<span class="noimg"></span>'}<span>${es(f.chi)}, ${oraDi(v.ts)}${f.tardi ? ' (senza rete)' : ''}</span><span class="pt ${v.squadra}">+${v.punti}</span></div>`; }).join('');
+  const righe = voci.map(v => { const f = S.foto.find(x => x.id === v.foto); return `<div class="esito">${vede ? `<button data-apri="${f.id}" aria-label="Apri la foto"><img data-f="${f.id}" alt=""></button>` : '<span class="noimg"></span>'}<span>${es(f.chi)}, ${oraDi(v.ts)}${f.tardi ? ' (senza rete)' : ''}${distanza(f)}</span><span class="pt ${v.squadra}">+${v.punti}</span></div>`; }).join('');
   const sol = S.soluzioni[l.id];
   return `<div class="leo"><b class="num l">${n}</b><div><h3>${es(l.tit || l.nome)}</h3>${l.indizio ? `<p>${es(l.indizio)}</p>` : ''}${sol ? `<p class="nota">${es(sol)}</p>` : ''}${righe}${attesa.map(() => '<div class="attesa">Foto in attesa della rete</div>').join('')}
   ${mancano.length ? `<div class="tasti">${mancano.map(q => pulsante(l.id, q, io.arbitro ? 'Foto ' + q : 'Fotografa')).join('')}</div>` : ''}
@@ -234,7 +238,7 @@ function vLeoni() {
 async function comando(o) { try { await api('arbitro', { method: 'POST', body: JSON.stringify(o) }); await aggiorna(); ridisegnaGioco(); } catch { avviso('Non riuscito: controlla la rete.'); ridisegnaGioco(); } }
 function apriFoto(id) {
   const f = S.foto.find(x => x.id === id); dlg.className = '';
-  dlg.innerHTML = `<img alt="Foto di ${es(f.chi)}"><p><b>${es(f.chi)}</b>, ${new Date(f.ts).toLocaleDateString('it-IT', { timeZone: ROMA })} alle ${oraDi(f.ts)}</p>${io.arbitro ? '<button class="b femmine largo" id="no">Annulla questa foto</button>' : ''}<button class="b largo" data-x>Chiudi</button>`;
+  dlg.innerHTML = `<img alt="Foto di ${es(f.chi)}"><p><b>${es(f.chi)}</b>, ${new Date(f.ts).toLocaleDateString('it-IT', { timeZone: ROMA })} alle ${oraDi(f.ts)}</p>${io.arbitro && f.lat != null ? `<a class="b vuoto largo" href="https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lon}" target="_blank" rel="noopener">Dove è stata scattata</a>` : ''}${io.arbitro ? '<button class="b femmine largo" id="no">Annulla questa foto</button>' : ''}<button class="b largo" data-x>Chiudi</button>`;
   const i = $('img', dlg); i.dataset.f = id; metti(i);
   if ($('#no')) $('#no').onclick = async () => { await comando({ azione: 'valida', id, valore: false }); dlg.close(); };
   apri();
@@ -275,7 +279,7 @@ async function inAlbum(files) {
     try {
       const quando = await dataScatto(file), mini = await rimpicciolisci(file, 360, .7), foto = await rimpicciolisci(file, 1600, .82);
       const dati = await new Blob([mini, foto]).arrayBuffer();
-      await op('readwrite', s => s.put({ id: uuid(), album: 1, chi: io.nome, quando, mini: mini.byteLength, dati }));
+      await op('readwrite', s => s.put({ id: uuid(), album: 1, codice, quando, mini: mini.byteLength, dati }));
     } catch { rotte++; }
   }
   await svuota(); await leggiAlbum(); if (vista === 'album' && !dlg.open) vAlbum(1);
