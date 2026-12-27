@@ -64,6 +64,8 @@ function entra(msg) {
   main.innerHTML = `<img class="grande" src="/img/cover.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1><p>${es(msg || 'Scrivi il codice di famiglia per entrare.')}</p><form><label>Codice<input class="campo" name="c" autocapitalize="characters" autocomplete="off" required></label><button class="b largo">Entra</button></form>${GES}`;
   $('form').onsubmit = e => { e.preventDefault(); codice = e.target.c.value.trim().toUpperCase(); avvia(true); };
 }
+// Le vedette vedono la loro squadra ma non fotografano.
+const gioca = () => io.squadra && !io.vedetta;
 const piano = t => t.trim().toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
 async function entraCome(p) { io = p; mem.set('io', io); await aggiorna(); benvenuto(); }
 function scegli() {
@@ -81,7 +83,7 @@ function scegli() {
 function benvenuto() {
   if (!io.saluto || mem.get('visto') === io.nome) return mostra();
   const v = io.saluto; nav.hidden = true; scrollTo(0, 0);
-  main.innerHTML = `<div class="festa ${io.squadra || ''}"><img src="/img/icona.png" alt="" width="132" height="132"><h1>${es(v.titolo)}</h1><p class="grado">${es(v.grado)}</p><p>${es(v.testo)}</p></div>${io.squadra ? `${C.regole}` : ''}<button class="b oro largo" id="via">${io.squadra ? 'Inizia il gioco' : 'Entra'}</button>`;
+  main.innerHTML = `<div class="festa ${io.squadra || ''}"><img src="/img/icona.png" alt="" width="132" height="132"><h1>${es(v.titolo)}</h1><p class="grado">${es(v.grado)}</p><p>${es(v.testo)}</p></div>${io.squadra ? `${C.regole}` : ''}<button class="b oro largo" id="via">${gioca() ? 'Inizia il gioco' : io.vedetta ? 'Guarda la squadra' : 'Entra'}</button>`;
   $('#via').onclick = () => { mem.set('visto', io.nome); vista = io.squadra ? 'leoni' : 'giorni'; scrollTo(0, 0); mostra(); };
 }
 async function avvia(nuovo) {
@@ -172,7 +174,7 @@ function vCibo() {
   ${C.posti.map(p => `<div class="posto"><span class="ora">${es(p.quando)}</span><h3>${es(p.nome)}</h3><p>${es(p.dove)}</p>${p.nota ? `<p>${es(p.nota)}</p>` : ''}<div class="tasti">${p.tel ? `<a class="b vuoto" href="tel:${p.tel.replace(/\s/g, '')}">Chiama</a>` : ''}<a class="b vuoto" href="${strada(p.p)}" target="_blank" rel="noopener">Portami qui</a></div></div>`).join('')}`;
 }
 function vInfo() {
-  main.innerHTML = `<img class="grande" src="/img/rialto.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1>${C.info.map((x, i) => `<details ${i ? '' : 'open'}><summary>${es(x.titolo)}</summary>${x.html}</details>`).join('')}<p style="margin-top:20px">Su questo telefono: <b>${es(io.nome)}</b></p><button class="b vuoto" id="cambia">Cambia persona</button>${GES}`;
+  main.innerHTML = `<img class="grande" src="/img/rialto.jpg" alt=""><p class="marca">Giovannini Travel</p><h1>Venezia</h1>${C.info.map((x, i) => `<details ${i ? '' : 'open'}><summary>${es(x.titolo)}</summary>${x.html}</details>`).join('')}<p style="margin-top:20px">Su questo dispositivo: <b>${es(io.nome)}</b></p><button class="b vuoto" id="cambia">Cambia persona</button>${GES}`;
   $('#cambia').onclick = () => { io = null; mem.set('io', null); mem.set('visto', null); scegli(); };
 }
 
@@ -189,24 +191,28 @@ const pulsante = (leone, sq, testo) => `<label class="b foto ${sq}">${testo}<inp
 function carte(l, n) {
   const voci = S.voci.filter(v => v.leone === l.id), mia = io.squadra && voci.some(v => v.squadra === io.squadra), attesa = coda.filter(f => f.leone === l.id);
   const vede = io.arbitro || mia || !io.squadra && !l.tit;
-  const mancano = (io.arbitro ? ['maschi', 'femmine'] : io.squadra ? [io.squadra] : []).filter(q => !voci.some(v => v.squadra === q) && !attesa.some(f => f.squadra === q));
+  const mancano = (io.arbitro ? ['maschi', 'femmine'] : gioca() ? [io.squadra] : []).filter(q => !voci.some(v => v.squadra === q) && !attesa.some(f => f.squadra === q));
   const righe = voci.map(v => { const f = S.foto.find(x => x.id === v.foto); return `<div class="esito">${vede ? `<button data-apri="${f.id}" aria-label="Apri la foto"><img data-f="${f.id}" alt=""></button>` : '<span class="noimg"></span>'}<span>${es(f.chi)}, ${oraDi(v.ts)}${f.tardi ? ' (senza rete)' : ''}</span><span class="pt ${v.squadra}">+${v.punti}</span></div>`; }).join('');
   const sol = S.soluzioni[l.id];
   return `<div class="leo"><b class="num l">${n}</b><div><h3>${es(l.tit || l.nome)}</h3>${l.indizio ? `<p>${es(l.indizio)}</p>` : ''}${sol ? `<p class="nota">${es(sol)}</p>` : ''}${righe}${attesa.map(() => '<div class="attesa">Foto in attesa della rete</div>').join('')}
   ${mancano.length ? `<div class="tasti">${mancano.map(q => pulsante(l.id, q, io.arbitro ? 'Foto ' + q : 'Fotografa')).join('')}</div>` : ''}
   ${io.arbitro ? `<label class="chk"><input type="checkbox" data-ch="${es(l.id)}" ${l.chiuso ? 'checked' : ''}>Libro chiuso: 4 punti al primo</label>` : ''}</div></div>`;
 }
+function vedetta() {
+  const n = S.voci.filter(v => v.squadra === io.squadra).length;
+  return `<p class="nota">La tua squadra ha trovato <b>${n === 1 ? '1 leone' : n + ' leoni'}</b>. Aggiornato alle ${oraDi(S.ora).slice(0, 5)}.</p>`;
+}
 function vLeoni() {
   if (!S) { main.innerHTML = '<h1>I leoni</h1><p>Serve la rete per aprire il gioco la prima volta.</p>'; return; }
   const oggi = giornoDi(Date.now()), diOggi = q => S.voci.filter(v => v.squadra === q && giornoDi(v.ts) === oggi).reduce((s, v) => s + v.punti, 0);
   const { maschi: m, femmine: f } = S.punti, noti = C.leoni.map(l => ({ ...l, ...S.leoni.find(x => x.id === l.id) })), extra = S.leoni.filter(l => l.nome);
   main.innerHTML = `<h1>Trova i leoni</h1><div class="sq"><div class="maschi">Maschi<b>${m}</b><small>oggi +${diOggi('maschi')}</small></div><div class="femmine">Femmine<b>${f}</b><small>oggi +${diOggi('femmine')}</small></div></div>
-  <p><b>${m === f ? m ? 'Parità!' : 'Il gioco è aperto.' : (m > f ? 'Maschi' : 'Femmine') + ' in testa.'}</b></p>
+  <p><b>${m === f ? m ? 'Parità!' : 'Il gioco è aperto.' : (m > f ? 'Maschi' : 'Femmine') + ' in testa.'}</b></p>${io.vedetta ? vedetta() : ''}
   ${coda.length ? `<div class="attesa">${coda.length === 1 ? '1 foto parte' : coda.length + ' foto partono'} appena torna la rete. <button class="b" id="ri">Riprova ora</button></div>` : ''}
   <details><summary>Regole</summary>${C.regole}</details>
   ${['sabato', 'domenica'].map(g => `<h2>Leoni di ${g}</h2>` + noti.filter(l => l.giorno === g).map(l => carte(l, l.id)).join('')).join('')}
-  <h2>Leoni in più</h2><p>Un leone che non è nell’elenco? Vale anche lui. Se è già qui sotto, usate il suo pulsante.</p>${extra.map((l, i) => carte(l, i + 12)).join('')}
-  ${io.squadra || io.arbitro ? '<button class="b oro largo" id="piu">Aggiungi un leone</button>' : ''}
+  <h2>Leoni in più</h2><p>Un leone che non è nell’elenco? Vale anche lui.${io.vedetta ? '' : ' Se è già qui sotto, usate il suo pulsante.'}</p>${extra.map((l, i) => carte(l, i + 12)).join('')}
+  ${gioca() || io.arbitro ? '<button class="b oro largo" id="piu">Aggiungi un leone</button>' : ''}
   ${io.arbitro ? '<h2>Arbitro</h2><p>Toccando una foto puoi annullarla. Prima di partire azzera le prove.</p><button class="b vuoto largo" id="annullate">Foto annullate</button><button class="b vuoto largo" id="zero">Azzera la partita</button>' : ''}`;
   main.querySelectorAll('[data-f]').forEach(metti);
   main.querySelectorAll('[data-l]').forEach(i => i.onchange = () => i.files[0] && invia(i.files[0], i.dataset.l, i.dataset.q));
