@@ -95,6 +95,9 @@ const suSeg = f => main.querySelectorAll('[data-s]').forEach(b => b.onclick = ()
 const GES = '<div class="ges"><img src="/img/logo-ges.svg" alt="Giovannini Engineering Software" width="207" height="60"></div>';
 const strada = p => `https://www.google.com/maps/dir/?api=1&destination=${p[0]},${p[1]}&travelmode=walking`;
 
+// Solo l'arbitro riceve dal server i posti dei leoni.
+const segreti = r => C.segreto?.righe[`${giorno} ${r.ora}`] || [];
+const leoneSegreto = id => { const s = C.segreto.dove[id]; return `<div class="segreto"><b class="num l">${id}</b><div><b>${es(C.leoni.find(l => l.id === id).tit)}</b><p>${es(s.testo)}</p><a href="${strada(s.p)}" target="_blank" rel="noopener">Portami qui</a></div></div>`; };
 function vGiorni() {
   const oggi = giornoDi(Date.now()), G = C.giorni;
   if (!G.some(g => g.id === giorno)) giorno = (G.find(g => g.data === oggi) || G[0]).id;
@@ -103,7 +106,7 @@ function vGiorni() {
   const ora = g.data === oggi ? g.righe.findLastIndex(r => min(r.ora) <= adesso) : -1;
   const manca = Math.round((new Date(G[0].data) - new Date(oggi)) / 864e5);
   main.innerHTML = `<img class="grande" src="/img/${g.foto}.jpg" alt=""><h1>${es(g.titolo)}</h1>${manca > 0 ? `<p>${manca === 1 ? 'Si parte domani!' : `Mancano ${manca} giorni alla partenza.`}</p>` : ''}${seg(G.map(x => [x.id, x.nome]), giorno)}
-  ${g.righe.map((r, i) => `<div class="riga ${r.leone ? 'leone' : ''} ${i === ora ? 'adesso' : ''}"><time>${r.ora.replace(/^0/, '')}</time><div>${i === ora ? '<span class="ora">Adesso</span>' : ''}<h3>${es(r.cosa)}</h3>${r.testo ? `<p>${es(r.testo)}</p>` : ''}</div></div>`).join('')}
+  ${g.righe.map((r, i) => `<div class="riga ${segreti(r).length ? 'leone' : ''} ${i === ora ? 'adesso' : ''}"><time>${r.ora.replace(/^0/, '')}</time><div>${i === ora ? '<span class="ora">Adesso</span>' : ''}<h3>${es(r.cosa)}</h3>${r.testo ? `<p>${es(r.testo)}</p>` : ''}${segreti(r).map(leoneSegreto).join('')}</div></div>`).join('')}
   ${g.nota ? `<p class="nota">${es(g.nota)}</p>` : ''}<div class="tasti"><button class="b" id="vm">Apri la mappa</button></div>`;
   suSeg(k => { giorno = k; vGiorni(); });
   $('#vm').onclick = () => { mappa = g.mappa; vista = 'mappe'; scrollTo(0, 0); mostra(); };
@@ -115,7 +118,7 @@ async function vMappe() {
   const m = C.mappe.find(x => x.id === mappa) || C.mappe[0], g = geo?.[m.id];
   const G = [...new Set(C.mappe.map(x => x.giorno))], sorelle = C.mappe.filter(x => x.giorno === m.giorno);
   main.innerHTML = `<h1>${es(m.titolo)}</h1>${seg(G.map(x => [x, x]), m.giorno)}${sorelle.length > 1 ? seg(sorelle.map(x => [x.id, x.breve]), m.id) : ''}
-  <div class="mappa" style="aspect-ratio:1000/${g?.h || 970}"><div><img src="/mappe/${m.id}.svg" alt="Mappa: ${es(m.titolo)}"><i class="io" hidden></i></div></div>
+  <div class="mappa" style="aspect-ratio:1000/${g?.h || 970}"><div><img src="/mappe/${m.id}.svg" alt="Mappa: ${es(m.titolo)}">${perni(m.id, g)}<i class="io" hidden></i></div></div>${perni(m.id, g) ? '<p class="solo">I leoni in giallo li vedi solo tu.</p>' : ''}
   <div class="tasti"><button class="b oro" id="gps">${gps ? 'Nascondi posizione' : 'Dove sono?'}</button><button class="b vuoto" id="tutta">Mappa intera</button></div>
   ${m.nota ? `<p>${es(m.nota)}</p>` : ''}<ol class="tappe">${m.tappe.map((t, i) => `<li><b class="num ${t.leone ? 'l' : ''}">${i + 1}</b><span>${es(t.nome)}</span><a href="${strada(t.p)}" target="_blank" rel="noopener">Portami qui</a></li>`).join('')}</ol>`;
   suSeg(k => { mappa = C.mappe.find(x => x.id === k || x.giorno === k).id; vMappe(); });
@@ -123,9 +126,10 @@ async function vMappe() {
   $('#gps').onclick = () => { if (gps) { fermaGps(); vMappe(); } else avviaGps(); };
   segna();
 }
+const perni = (m, g) => g && C.segreto ? Object.entries(C.segreto.dove).filter(([, s]) => s.mappa === m).map(([id, s]) => `<b class="perno" style="left:${(s.p[1] - g.lo0) * g.sx / 10}%;top:${(g.la1 - s.p[0]) * g.sy / g.h * 100}%">${id}</b>`).join('') : '';
 function zoom(el) {
   const d = el.firstElementChild, P = new Map(); let k = 1, x = 0, y = 0, prima = null;
-  const metti = () => { const w = el.clientWidth, h = el.clientHeight; k = Math.min(6, Math.max(1, k)); x = Math.min(0, Math.max(w - w * k, x)); y = Math.min(0, Math.max(h - h * k, y)); d.style.transform = `translate(${x}px,${y}px) scale(${k})`; el.style.touchAction = k > 1 ? 'none' : 'pan-y'; $('.io', el).style.transform = `scale(${1 / k})`; };
+  const metti = () => { const w = el.clientWidth, h = el.clientHeight; k = Math.min(6, Math.max(1, k)); x = Math.min(0, Math.max(w - w * k, x)); y = Math.min(0, Math.max(h - h * k, y)); d.style.transform = `translate(${x}px,${y}px) scale(${k})`; el.style.touchAction = k > 1 ? 'none' : 'pan-y'; el.querySelectorAll('.io,.perno').forEach(i => i.style.transform = `scale(${1 / k})`); };
   const attorno = (f, cx, cy) => { const n = Math.min(6, Math.max(1, k * f)); x = cx - (cx - x) * n / k; y = cy - (cy - y) * n / k; k = n; metti(); };
   const punto = () => { const r = el.getBoundingClientRect(), a = [...P.values()], cx = a.reduce((s, p) => s + p[0], 0) / a.length - r.left, cy = a.reduce((s, p) => s + p[1], 0) / a.length - r.top; return { cx, cy, dist: a.length > 1 ? Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]) : 0 }; };
   el.onpointerdown = e => { P.set(e.pointerId, [e.clientX, e.clientY]); prima = punto(); };
@@ -223,5 +227,6 @@ addEventListener('online', () => svuota().then(aggiorna).then(ridisegnaGioco));
 addEventListener('hashchange', () => { codice = decodeURIComponent(location.hash.slice(1)) || codice; avvia(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && io && C) svuota().then(aggiorna).then(ridisegnaGioco); });
 setInterval(async () => { if (document.hidden || !io || nav.hidden) return; if (coda.length) await svuota(); if (vista === 'leoni' && !dlg.open) { const p = JSON.stringify([S?.voci, S?.leoni]); if (await aggiorna() && JSON.stringify([S.voci, S.leoni]) !== p) ridisegnaGioco(); } }, 15000);
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!dlg.open) location.reload(); }, { once: true });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 avvia();

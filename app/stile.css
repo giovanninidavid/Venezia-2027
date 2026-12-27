@@ -75,3 +75,6 @@ dialog.pieno{width:100vw;height:100dvh;max-width:none;max-height:none;background
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .ges{background:#12212b;margin:28px -16px 0;padding:14px;display:grid;place-items:center}.ges img{display:block}
 .marca{color:var(--rosso);font-weight:800;font-size:20px;margin-bottom:8px}
+.segreto{display:flex;gap:10px;margin-top:12px;background:#fff;padding:10px}.segreto p{margin:0}
+.perno{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;background:var(--oro);border:2px solid #fff;display:grid;place-items:center;font-size:14px;line-height:1}
+.solo{margin:8px 0 0;font-weight:700}

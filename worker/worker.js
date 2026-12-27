@@ -98,6 +98,7 @@ export default {
       if (!arbitro && !await uguali(cod, env.CODICE)) return json({ errore: 'Codice sbagliato' }, 401);
       if (req.method === 'GET' && p === '/api/contenuti') {
         const c = await contenuti(env);
+        if (!arbitro) delete c.segreto;
         for (const l of c.leoni) { delete l.soluzione; delete l.chiuso; }
         return json({ ...c, arbitro });
       }
