@@ -3,6 +3,7 @@
 const REPO = 'https://raw.githubusercontent.com/giovanninidavid/Venezia-2027/main/app';
 const TIPI = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const SQUADRE = ['maschi', 'femmine'];
+const TIPI_LEONE = ['senza', 'aperto', 'chiuso'];
 const UUID = /^[0-9a-f-]{36}$/;
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
@@ -38,42 +39,31 @@ async function persona(env, cod) {
   return nome && (await contenuti(env)).persone.find(x => x.nome === nome && !x.arbitro);
 }
 
-async function stato(env, squadra, arbitro) {
-  const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec FROM foto ORDER BY ts').all(), env.DB.prepare('SELECT id,nome,chiuso FROM leoni ORDER BY ts').all()]);
-  const corr = Object.fromEntries(l.results.map(x => [x.id, x]));
-  const leoni = [
-    ...c.leoni.map(x => ({ id: x.id, chiuso: corr[x.id] ? !!corr[x.id].chiuso : !!x.chiuso })),
-    ...l.results.filter(x => x.nome).map(x => ({ id: x.id, nome: x.nome, chiuso: !!x.chiuso })),
-  ];
+async function stato(env, arbitro) {
+  const [f, l] = await Promise.all([env.DB.prepare('SELECT id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec FROM foto ORDER BY ts').all(), env.DB.prepare('SELECT id,nome,chiuso FROM leoni ORDER BY ts').all()]);
+  const leoni = l.results.map(x => ({ id: x.id, tipo: x.nome, chiuso: !!x.chiuso }));
   if (!arbitro) for (const x of f.results) { delete x.lat; delete x.lon; delete x.prec; }
-  const trovato = id => f.results.some(x => x.ok && x.leone === id && x.squadra === squadra);
-  const vede = id => arbitro || trovato(id);
-  return {
-    ora: Date.now(), ...classifica(leoni, f.results), foto: f.results,
-    leoni: leoni.map(x => vede(x.id) || x.nome ? x : { id: x.id }),
-    soluzioni: Object.fromEntries(c.leoni.filter(x => vede(x.id)).map(x => [x.id, x.soluzione])),
-  };
+  return { ora: Date.now(), ...classifica(leoni, f.results), foto: f.results, leoni };
 }
 
+// Ogni foto e' un leone nuovo (in leoni.nome il tipo di libro); l'arbitro unisce quelle dello stesso leone.
 async function carica(req, env, q, io) {
   if (io && (!io.squadra || io.vedetta)) return json({ errore: 'Fotografano solo i capitani' }, 403);
-  const id = q.get('id') || '', leone = q.get('leone') || '', squadra = io ? io.squadra : q.get('squadra'), chi = io ? io.nome : 'David', nome = (q.get('nome') || '').trim().slice(0, 60);
+  const id = q.get('id') || '', tipo = TIPI_LEONE.includes(q.get('tipo')) ? q.get('tipo') : 'senza', squadra = io ? io.squadra : q.get('squadra'), chi = io ? io.nome : 'David';
   const eta = Math.min(Math.max(Number(q.get('eta')) || 0, 0), 3 * 864e5);
   if (!UUID.test(id) || !SQUADRE.includes(squadra)) return json({ errore: 'Dati mancanti' }, 400);
   const [lat, lon, prec] = ['lat', 'lon', 'prec'].map(k => q.has(k) ? Number(q.get(k)) : NaN);
   const pos = Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lat, lon, Number.isFinite(prec) ? Math.round(prec) : null] : [null, null, null];
   if (Number(req.headers.get('content-length')) > 2e6) return json({ errore: 'Foto troppo grande' }, 413);
-  const base = (await contenuti(env)).leoni.some(x => x.id === leone);
-  const extra = !base && await env.DB.prepare('SELECT 1 FROM leoni WHERE id=? AND nome IS NOT NULL').bind(leone).first();
-  if (!base && !extra && !(UUID.test(leone) && nome)) return json({ errore: 'Leone sconosciuto' }, 400);
   const dati = await req.arrayBuffer();
   const b = new Uint8Array(dati);
   if (dati.byteLength > 2e6 || b[0] !== 0xff || b[1] !== 0xd8) return json({ errore: 'Serve una foto JPEG' }, 400);
   const ts = Date.now() - Math.round(eta);
   await env.FOTO.put(id, dati);
-  const cmd = [];
-  if (!base && !extra) cmd.push(env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(leone, nome, q.get('chiuso') === '1' ? 1 : 0, ts));
-  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec) VALUES(?,?,?,?,?,?,1,?,?,?)').bind(id, leone, squadra, chi, ts, eta > 60000 ? 1 : 0, ...pos));
+  // Se la stessa foto arriva due volte non cambia nulla.
+  if (await env.DB.prepare('SELECT 1 FROM foto WHERE id=?').bind(id).first()) return json({ ok: true, ts });
+  const cmd = [env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(id, tipo, tipo === 'chiuso' ? 1 : 0, ts)];
+  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec) VALUES(?,?,?,?,?,?,1,?,?,?)').bind(id, id, squadra, chi, ts, eta > 60000 ? 1 : 0, ...pos));
   await env.DB.batch(cmd);
   return json({ ok: true, ts });
 }
@@ -106,11 +96,25 @@ const condiviso = async env => (await env.DB.prepare("SELECT v FROM meta WHERE k
 async function comanda(req, env) {
   const { azione, id, valore } = await req.json();
   if (azione === 'valida') await env.DB.prepare('UPDATE foto SET ok=? WHERE id=?').bind(valore ? 1 : 0, id).run();
-  else if (azione === 'chiuso') await env.DB.prepare('INSERT INTO leoni(id,nome,chiuso,ts) VALUES(?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET chiuso=excluded.chiuso').bind(String(id), valore ? 1 : 0, Date.now()).run();
+  else if (azione === 'tipo' && TIPI_LEONE.includes(valore)) await env.DB.prepare('UPDATE leoni SET nome=?,chiuso=? WHERE id=?').bind(valore, valore === 'chiuso' ? 1 : 0, String(id)).run();
+  else if (azione === 'unisci') await env.DB.batch([
+    // id e valore sono due leoni: le foto del primo passano al secondo.
+    env.DB.prepare('UPDATE foto SET leone=?1 WHERE leone=?2 AND EXISTS(SELECT 1 FROM leoni WHERE id=?1)').bind(String(valore), String(id)),
+    env.DB.prepare('DELETE FROM leoni WHERE id NOT IN (SELECT leone FROM foto)'),
+  ]);
+  else if (azione === 'separa') {
+    const nuovo = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO leoni(id,nome,chiuso,ts) SELECT ?,l.nome,l.chiuso,f.ts FROM foto f JOIN leoni l ON l.id=f.leone WHERE f.id=?').bind(nuovo, String(id)),
+      env.DB.prepare('UPDATE foto SET leone=? WHERE id=?').bind(nuovo, String(id)),
+      env.DB.prepare('DELETE FROM leoni WHERE id NOT IN (SELECT leone FROM foto)'),
+    ]);
+  }
   else if (azione === 'condividi') await env.DB.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('condiviso',?)").bind(valore ? '1' : '0').run();
   else if (azione === 'leoniAlbum') {
-    const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,chi,ts FROM foto WHERE ok=1').all(), env.DB.prepare('SELECT id,nome FROM leoni WHERE nome IS NOT NULL').all()]);
-    const nomi = Object.fromEntries([...c.leoni.map(x => [x.id, x.tit]), ...l.results.map(x => [x.id, x.nome])]);
+    const [f, l] = await Promise.all([env.DB.prepare('SELECT id,leone,chi,ts FROM foto WHERE ok=1').all(), env.DB.prepare('SELECT id,nome FROM leoni').all()]);
+    const testi = { senza: 'Leone senza libro', aperto: 'Leone con il libro aperto', chiuso: 'Leone con il libro chiuso' };
+    const nomi = Object.fromEntries(l.results.map(x => [x.id, testi[x.nome]]));
     if (f.results.length) await env.DB.batch(f.results.map(x => env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts,nota) VALUES(?,?,?,?)').bind(x.id, x.chi, x.ts, nomi[x.leone] || null)));
   } else if (azione === 'azzera') {
     // Le foto gia' messe nell'album restano.
@@ -156,11 +160,11 @@ export default {
       if (req.method === 'POST' && p === '/api/album/togli') return await togliAlbum(env, url.searchParams, chi, arbitro);
       if (req.method === 'GET' && p === '/api/contenuti') {
         const c = await contenuti(env);
-        if (!arbitro) delete c.segreto;
-        for (const l of c.leoni) { delete l.soluzione; delete l.chiuso; }
+        // I leoni che conosciamo li vede solo l'arbitro.
+        if (!arbitro) { delete c.segreto; delete c.leoni; }
         return json({ ...c, persone: c.persone.filter(x => x.nome === chi), arbitro });
       }
-      if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, io?.squadra, arbitro));
+      if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, arbitro));
       if (req.method === 'POST' && p === '/api/foto') return await carica(req, env, url.searchParams, io);
       if (req.method === 'GET' && idFoto) {
         const f = (p.startsWith('/api/mini/') && await env.FOTO.get('m-' + idFoto, 'stream')) || await env.FOTO.get(idFoto, 'stream');
