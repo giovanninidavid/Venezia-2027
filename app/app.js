@@ -30,14 +30,14 @@ async function svuota() {
       if (f.album) {
         const q = new URLSearchParams({ id: f.id, ts: f.quando, mini: f.mini });
         try { await api('album?' + q, { method: 'POST', body: f.dati, codice: f.codice }); }
-        catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; avviso(e.message); }
+        catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; continue; } // rifiutata: resta in attesa, non si butta
         await op('readwrite', s => s.delete(f.id));
         continue;
       }
       const q = new URLSearchParams({ id: f.id, tipo: f.tipo, squadra: f.squadra, eta: Date.now() - f.quando });
       if (f.pos) for (const k in f.pos) q.set(k, f.pos[k]);
       try { await api('foto?' + q, { method: 'POST', body: f.dati, codice: f.codice }); }
-      catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; avviso(e.message); }
+      catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; continue; } // rifiutata: resta in attesa, non si butta
       await op('readwrite', s => s.delete(f.id));
     }
   } catch { /* si riprova al prossimo giro */ }
@@ -69,7 +69,7 @@ async function invia(file, tipo, squadra) {
   const pos = await dove;
   await op('readwrite', s => s.put({ ...f, pos }));
   await svuota(); await aggiorna(); disegna();
-  avviso(coda.length ? 'Manca la rete: la foto parte da sola appena torna. L’ora è già salvata.' : 'Foto caricata!');
+  avviso(coda.some(x => x.id === f.id) ? 'La foto non è ancora partita: l’app riprova da sola. L’ora è già salvata.' : 'Foto caricata!');
 }
 async function aggiorna() {
   try { S = await (await api('stato')).json(); mem.set('stato', S); return true; }
@@ -231,7 +231,7 @@ function vLeoni() {
   const { maschi: m, femmine: f } = S.punti, sq = io.arbitro ? perChi : io.squadra, lista = visibili();
   main.innerHTML = `<h1>Trova i leoni</h1><div class="sq"><div class="maschi">Maschi<b>${m}</b><small>oggi +${diOggi('maschi')}</small></div><div class="femmine">Femmine<b>${f}</b><small>oggi +${diOggi('femmine')}</small></div></div>
   <p><b>${m === f ? m ? 'Parità!' : 'Il gioco è aperto.' : (m > f ? 'Maschi' : 'Femmine') + ' in testa.'}</b></p>${io.vedetta ? vedetta() : ''}
-  ${attesa ? `<div class="attesa">${attesa === 1 ? '1 foto parte' : attesa + ' foto partono'} appena torna la rete. <button class="b" id="ri">Riprova ora</button></div>` : ''}
+  ${attesa ? `<div class="attesa">${attesa === 1 ? '1 foto in attesa' : attesa + ' foto in attesa'}: partono da sole appena possibile. <button class="b" id="ri">Riprova ora</button></div>` : ''}
   ${gioca() || io.arbitro ? `<h2>${io.arbitro ? 'Aggiungi una foto' : 'Hai trovato un leone?'}</h2>${io.arbitro ? seg([['maschi', 'Per i maschi'], ['femmine', 'Per le femmine']], perChi) : '<p>Guarda bene il libro, tocca quello giusto e fotografa.</p>'}
   <div class="scelte">${Object.entries(TIPI).map(([k, t]) => `<label class="b foto ${sq}">${libro(k)}<span>${t}</span><small>${k === 'chiuso' ? '4 punti' : '2 punti'}</small><input type="file" accept="image/*" capture="environment" data-tipo="${k}"></label>`).join('')}</div>` : ''}
   <details><summary>Regole</summary>${C.regole}</details>
