@@ -77,3 +77,6 @@ dialog.pieno{width:100vw;height:100dvh;max-width:none;max-height:none;background
 .perno{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;background:var(--oro);border:2px solid #fff;display:grid;place-items:center;font-size:14px;line-height:1}
 .solo{margin:8px 0 0;font-weight:700}
 .festa{margin:-16px -16px 0;padding:30px 20px 20px;text-align:center;background:var(--blu);color:#fff}.festa.femmine{background:var(--rosso)}.festa img{display:block;margin:0 auto 18px;border:3px solid #fff}.festa h1{color:var(--blu)}.festa .grado{font-size:25px;line-height:1.2;font-weight:800;color:var(--oro)}#risp{color:var(--rosso);font-weight:700}
+.griglia{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:0 -16px}.griglia button{border:0;padding:0;background:var(--chiaro);aspect-ratio:1;overflow:hidden}.griglia img{width:100%;height:100%;object-fit:cover;display:block}.griglia img:not([src]){visibility:hidden}
+dialog.album img{max-height:58vh;object-fit:contain;background:#12131f;min-height:200px}
+@media (max-width:480px){#nav button{font-size:12.5px}}

@@ -26,6 +26,13 @@ async function svuota() {
   if (inInvio) return; inInvio = true;
   try {
     for (const f of await op('readonly', s => s.getAll())) {
+      if (f.album) {
+        const q = new URLSearchParams({ id: f.id, chi: f.chi, ts: f.quando, mini: f.mini });
+        try { await api('album?' + q, { method: 'POST', body: f.dati }); }
+        catch (e) { if (!e.stato || e.stato >= 500 || e.stato === 401) break; avviso(e.message); }
+        await op('readwrite', s => s.delete(f.id));
+        continue;
+      }
       const q = new URLSearchParams({ id: f.id, leone: f.leone, squadra: f.squadra, chi: f.chi, eta: Date.now() - f.quando });
       if (f.nome) { q.set('nome', f.nome); q.set('chiuso', f.chiuso ? 1 : 0); }
       try { await api('foto?' + q, { method: 'POST', body: f.dati }); }
@@ -36,13 +43,13 @@ async function svuota() {
   finally { inInvio = false; }
   coda = await op('readonly', s => s.getAll()).catch(() => []);
 }
-async function rimpicciolisci(file) {
+async function rimpicciolisci(file, lato = 1280, qual = .8) {
   const u = URL.createObjectURL(file);
   try {
     const i = new Image(); i.src = u; await i.decode();
-    const k = Math.min(1, 1280 / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas');
+    const k = Math.min(1, lato / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas');
     c.width = i.naturalWidth * k; c.height = i.naturalHeight * k; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
-    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .8)); if (!b) throw 0; return b.arrayBuffer();
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', qual)); if (!b) throw 0; return b.arrayBuffer();
   } finally { URL.revokeObjectURL(u); }
 }
 async function invia(file, leone, squadra, extra) {
@@ -89,14 +96,15 @@ function benvenuto() {
 async function avvia(nuovo) {
   if (!codice) return entra();
   try { C = await (await api('contenuti')).json(); mem.set('contenuti', C); mem.set('codice', codice); }
-  catch (e) { if (e.stato === 401) return entra('Codice sbagliato, riprova.'); if (!C || nuovo) return entra('Non c’è rete. Riprova tra poco.'); }
+  catch (e) { if (e.stato === 403) return entra('L’album non è ancora aperto. Riprova più avanti.'); if (e.stato === 401) return entra('Codice sbagliato, riprova.'); if (!C || nuovo) return entra('Non c’è rete. Riprova tra poco.'); }
+  if (C.ospite) { nav.hidden = true; return vAlbum(); }
   const atteso = C.persone.find(x => x.nome === io?.nome && !!x.arbitro === !!C.arbitro);
   if (!atteso) { io = null; return scegli(); }
   io = atteso; mem.set('io', io); await aggiorna(); benvenuto(); svuota().then(ridisegnaGioco);
 }
 
 /* Navigazione */
-const ICONE = { giorni: ['Programma', '<rect x="3" y="5" width="18" height="16"/><path d="M3 10h18M8 2v5M16 2v5"/>'], mappe: ['Mappe', '<path d="M9 4 3 6v15l6-2 6 2 6-2V4l-6 2zM9 4v15M15 6v15"/>'], leoni: ['Leoni', '<path d="M12 7C9 4 5 4 2 5v14c3-1 7-1 10 2 3-3 7-3 10-2V5c-3-1-7-1-10 2zM12 7v14"/>'], cibo: ['Mangiare', '<path d="M6 2v8M3 2v5a3 3 0 0 0 6 0V2M6 10v12M18 22V2c-3 1-4 5-4 11h4"/>'], info: ['Venezia', '<circle cx="12" cy="12" r="10"/><path d="M12 11v6M12 7v.5"/>'] };
+const ICONE = { giorni: ['Programma', '<rect x="3" y="5" width="18" height="16"/><path d="M3 10h18M8 2v5M16 2v5"/>'], mappe: ['Mappe', '<path d="M9 4 3 6v15l6-2 6 2 6-2V4l-6 2zM9 4v15M15 6v15"/>'], leoni: ['Leoni', '<path d="M12 7C9 4 5 4 2 5v14c3-1 7-1 10 2 3-3 7-3 10-2V5c-3-1-7-1-10 2zM12 7v14"/>'], album: ['Album', '<rect x="3" y="4" width="18" height="16"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="m3 18 6-5 4 3 4-5 4 4"/>'], cibo: ['Mangiare', '<path d="M6 2v8M3 2v5a3 3 0 0 0 6 0V2M6 10v12M18 22V2c-3 1-4 5-4 11h4"/>'], info: ['Venezia', '<circle cx="12" cy="12" r="10"/><path d="M12 11v6M12 7v.5"/>'] };
 function mostra() {
   nav.hidden = false;
   nav.innerHTML = '<div>' + Object.entries(ICONE).map(([k, [t, d]]) => `<button data-v="${k}" ${k === vista ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>${t}</button>`).join('') + '</div>';
@@ -104,7 +112,7 @@ function mostra() {
   if (vista !== 'mappe') fermaGps();
   disegna();
 }
-const disegna = () => ({ giorni: vGiorni, mappe: vMappe, leoni: vLeoni, cibo: vCibo, info: vInfo })[vista]();
+const disegna = () => ({ giorni: vGiorni, mappe: vMappe, leoni: vLeoni, album: vAlbum, cibo: vCibo, info: vInfo })[vista]();
 const ridisegnaGioco = () => { if (vista === 'leoni' && !nav.hidden && !dlg.open) vLeoni(); };
 const seg = (voci, att) => `<div class="seg">${voci.map(([k, t]) => `<button data-s="${k}" aria-pressed="${k === att}">${t}</button>`).join('')}</div>`;
 const suSeg = f => main.querySelectorAll('[data-s]').forEach(b => b.onclick = () => f(b.dataset.s));
@@ -204,11 +212,11 @@ function vedetta() {
 }
 function vLeoni() {
   if (!S) { main.innerHTML = '<h1>I leoni</h1><p>Serve la rete per aprire il gioco la prima volta.</p>'; return; }
-  const oggi = giornoDi(Date.now()), diOggi = q => S.voci.filter(v => v.squadra === q && giornoDi(v.ts) === oggi).reduce((s, v) => s + v.punti, 0);
+  const attesa = coda.filter(f => !f.album).length, oggi = giornoDi(Date.now()), diOggi = q => S.voci.filter(v => v.squadra === q && giornoDi(v.ts) === oggi).reduce((s, v) => s + v.punti, 0);
   const { maschi: m, femmine: f } = S.punti, noti = C.leoni.map(l => ({ ...l, ...S.leoni.find(x => x.id === l.id) })), extra = S.leoni.filter(l => l.nome);
   main.innerHTML = `<h1>Trova i leoni</h1><div class="sq"><div class="maschi">Maschi<b>${m}</b><small>oggi +${diOggi('maschi')}</small></div><div class="femmine">Femmine<b>${f}</b><small>oggi +${diOggi('femmine')}</small></div></div>
   <p><b>${m === f ? m ? 'Parità!' : 'Il gioco è aperto.' : (m > f ? 'Maschi' : 'Femmine') + ' in testa.'}</b></p>${io.vedetta ? vedetta() : ''}
-  ${coda.length ? `<div class="attesa">${coda.length === 1 ? '1 foto parte' : coda.length + ' foto partono'} appena torna la rete. <button class="b" id="ri">Riprova ora</button></div>` : ''}
+  ${attesa ? `<div class="attesa">${attesa === 1 ? '1 foto parte' : attesa + ' foto partono'} appena torna la rete. <button class="b" id="ri">Riprova ora</button></div>` : ''}
   <details><summary>Regole</summary>${C.regole}</details>
   ${['sabato', 'domenica'].map(g => `<h2>Leoni di ${g}</h2>` + noti.filter(l => l.giorno === g).map(l => carte(l, l.id)).join('')).join('')}
   <h2>Leoni in più</h2><p>Un leone che non è nell’elenco? Vale anche lui.${io.vedetta ? '' : ' Se è già qui sotto, usate il suo pulsante.'}</p>${extra.map((l, i) => carte(l, i + 12)).join('')}
@@ -241,10 +249,91 @@ function nuovoLeone() {
   apri();
 }
 
+/* Album di famiglia */
+let A = mem.get('album');
+async function leggiAlbum() { try { A = await (await api('album')).json(); mem.set('album', A); return true; } catch { return false; } }
+// Data dello scatto scritta dentro la foto (EXIF), se c'e'.
+async function dataScatto(file) {
+  try {
+    const v = new DataView(await file.slice(0, 131072).arrayBuffer());
+    for (let i = 2; v.getUint8(i) === 0xff; i += 2 + v.getUint16(i + 2)) {
+      if (v.getUint8(i + 1) !== 0xe1 || v.getUint32(i + 4) !== 0x45786966) continue;
+      const t = i + 10, le = v.getUint16(t) === 0x4949, u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
+      const cerca = (d, tag) => { for (let k = 0; k < u16(d); k++) if (u16(d + 2 + k * 12) === tag) return u32(d + 10 + k * 12); };
+      const ifd = u32(4), sub = cerca(ifd, 0x8769), o = (sub && cerca(sub, 0x9003)) || cerca(ifd, 0x132);
+      const m = o && String.fromCharCode(...new Uint8Array(v.buffer, t + o, 19)).match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);
+      if (m) return +new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+      break;
+    }
+  } catch { /* nessuna data */ }
+  return file.lastModified || Date.now();
+}
+async function inAlbum(files) {
+  let rotte = 0;
+  for (const [i, file] of files.entries()) {
+    avviso(files.length > 1 ? `Preparo la foto ${i + 1} di ${files.length}…` : 'Carico la foto…');
+    try {
+      const quando = await dataScatto(file), mini = await rimpicciolisci(file, 360, .7), foto = await rimpicciolisci(file, 1600, .82);
+      const dati = await new Blob([mini, foto]).arrayBuffer();
+      await op('readwrite', s => s.put({ id: uuid(), album: 1, chi: io.nome, quando, mini: mini.byteLength, dati }));
+    } catch { rotte++; }
+  }
+  await svuota(); await leggiAlbum(); if (vista === 'album' && !dlg.open) vAlbum(1);
+  avviso(rotte ? `${rotte === 1 ? 'Una foto non si legge' : rotte + ' foto non si leggono'}. Le altre sono a posto.` : coda.some(f => f.album) ? 'Le foto partono appena torna la rete.' : 'Fatto, sono nell’album!');
+}
+const urlMini = new Map();
+const vedeMini = new IntersectionObserver(voci => voci.forEach(async ({ isIntersecting, target: t }) => {
+  if (!isIntersecting) return;
+  vedeMini.unobserve(t); const id = t.dataset.m;
+  try { if (!urlMini.has(id)) urlMini.set(id, api('mini/' + id).then(r => r.blob()).then(URL.createObjectURL)); t.src = await urlMini.get(id); }
+  catch { urlMini.delete(id); }
+}), { rootMargin: '300px' });
+async function vAlbum(letto) {
+  const lista = A?.foto || [], attesa = coda.filter(f => f.album).length, gruppi = {};
+  for (const f of lista) (gruppi[giornoDi(f.ts)] ||= []).push(f);
+  const nome = g => { const t = new Date(g + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }); return t[0].toUpperCase() + t.slice(1); };
+  main.innerHTML = `${C.ospite ? '<p class="marca">Giovannini Travel</p><h1>Venezia 2027</h1><p>Le foto del nostro viaggio.</p>' : `<h1>Album di famiglia</h1><p>Mettete qui le foto più belle: le vedono tutti.</p><label class="b oro largo foto">Aggiungi foto<input type="file" accept="image/*" multiple id="agg"></label>`}
+  ${attesa ? `<div class="attesa">${attesa === 1 ? '1 foto parte' : attesa + ' foto partono'} appena torna la rete.</div>` : ''}
+  ${Object.entries(gruppi).map(([g, v]) => `<h2>${nome(g)}</h2><div class="griglia">${v.map(f => `<button data-a="${f.id}" aria-label="Foto di ${es(f.chi)}"><img data-m="${f.id}" alt=""></button>`).join('')}</div>`).join('') || `<p class="nota">${C.ospite ? 'Ancora nessuna foto.' : 'Ancora nessuna foto. Chi mette la prima?'}</p>`}
+  ${io?.arbitro && !C.ospite && A ? `<h2>Per i parenti</h2><p>${A.aperto ? '<b>L’album è aperto.</b> Chi ha il link vede tutte le foto dell’album, e nient’altro.' : 'L’album è chiuso: lo vedete solo voi. Quando lo apri, puoi mandare ai parenti un link che mostra solo le foto.'}</p>${A.aperto ? '<button class="b largo" id="manda">Manda il link</button>' : ''}<button class="b vuoto largo" id="apre">${A.aperto ? 'Chiudi l’album ai parenti' : 'Apri l’album ai parenti'}</button><h2>Foto dei leoni</h2><p>Fallo a gioco finito: nell’album le vedono tutte e due le squadre.</p><button class="b vuoto largo" id="porta">Metti i leoni nell’album</button>` : ''}
+  ${C.ospite ? GES : ''}`;
+  main.querySelectorAll('[data-m]').forEach(i => vedeMini.observe(i));
+  main.querySelectorAll('[data-a]').forEach(b => b.onclick = () => apriAlbum(lista.findIndex(f => f.id === b.dataset.a)));
+  if ($('#agg')) $('#agg').onchange = e => { const f = [...e.target.files]; if (f.length) inAlbum(f); };
+  const ordina = async o => { await comando(o); await leggiAlbum(); vAlbum(1); };
+  if ($('#apre')) $('#apre').onclick = () => ordina({ azione: 'condividi', valore: !A.aperto });
+  if ($('#porta')) $('#porta').onclick = () => ordina({ azione: 'leoniAlbum' });
+  if ($('#manda')) $('#manda').onclick = async () => {
+    const url = `${location.origin}/#${A.codice}`;
+    try { if (navigator.share) await navigator.share({ title: 'Venezia 2027', text: 'Le foto del nostro viaggio a Venezia', url }); else { await navigator.clipboard.writeText(url); avviso('Link copiato.'); } } catch { /* annullato */ }
+  };
+  if (!letto) { const prima = JSON.stringify(A); if (await leggiAlbum() && JSON.stringify(A) !== prima && (C.ospite || vista === 'album') && !dlg.open) vAlbum(1); }
+}
+function apriAlbum(n) {
+  const lista = A.foto, f = lista[n]; if (!f) return;
+  dlg.className = 'album';
+  dlg.innerHTML = `<img alt="Foto di ${es(f.chi)}"><p><b>${es(f.nota || f.chi)}</b>, ${new Date(f.ts).toLocaleDateString('it-IT', { timeZone: ROMA })} alle ${oraDi(f.ts).slice(0, 5)}${f.nota ? `, foto di ${es(f.chi)}` : ''}</p><div class="tasti"><button class="b vuoto" id="pre" ${n ? '' : 'disabled'}>Indietro</button><button class="b vuoto" id="pro" ${lista[n + 1] ? '' : 'disabled'}>Avanti</button></div><button class="b largo oro" id="salva">Salva o condividi</button>${!C.ospite && (io.arbitro || io.nome === f.chi) ? '<button class="b vuoto largo" id="via">Togli dall’album</button>' : ''}<button class="b largo" data-x>Chiudi</button>`;
+  const i = $('img', dlg); i.dataset.f = f.id; metti(i);
+  $('#pre').onclick = () => apriAlbum(n - 1); $('#pro').onclick = () => apriAlbum(n + 1);
+  $('#salva').onclick = async () => {
+    try {
+      const b = await (await fetch(await urlFoto.get(f.id))).blob(), file = new File([b], `venezia-${giornoDi(f.ts)}-${f.id.slice(0, 4)}.jpg`, { type: 'image/jpeg' });
+      if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    } catch (e) { if (e.name !== 'AbortError') avviso('Non riuscito. Riprova.'); }
+  };
+  if ($('#via')) $('#via').onclick = e => {
+    if (!e.target.dataset.ok) { e.target.dataset.ok = 1; e.target.textContent = 'Sicuro? Tocca ancora per toglierla'; return; }
+    api('album/togli?' + new URLSearchParams({ id: f.id, chi: io.nome }), { method: 'POST' }).then(leggiAlbum).then(() => { dlg.close(); vAlbum(1); }, x => avviso(x.message));
+  };
+  dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = () => dlg.close());
+  if (!dlg.open) dlg.showModal(); else dlg.scrollTop = 0;
+}
+
 addEventListener('online', () => svuota().then(aggiorna).then(ridisegnaGioco));
 addEventListener('hashchange', () => { codice = decodeURIComponent(location.hash.slice(1)) || codice; avvia(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && io && C) svuota().then(aggiorna).then(ridisegnaGioco); });
-setInterval(async () => { if (document.hidden || !io || nav.hidden) return; if (coda.length) await svuota(); if (vista === 'leoni' && !dlg.open) { const p = JSON.stringify([S?.voci, S?.leoni]); if (await aggiorna() && JSON.stringify([S.voci, S.leoni]) !== p) ridisegnaGioco(); } }, 15000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (C?.ospite) return vAlbum(); if (io && C) svuota().then(aggiorna).then(ridisegnaGioco); });
+setInterval(async () => { if (document.hidden || !io || nav.hidden) return; if (coda.length) await svuota(); if (vista === 'album' && !dlg.open) { const p = JSON.stringify(A); if (await leggiAlbum() && JSON.stringify(A) !== p && vista === 'album' && !dlg.open) vAlbum(1); } if (vista === 'leoni' && !dlg.open) { const p = JSON.stringify([S?.voci, S?.leoni]); if (await aggiorna() && JSON.stringify([S.voci, S.leoni]) !== p) ridisegnaGioco(); } }, 15000);
 if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!dlg.open) location.reload(); }, { once: true });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 avvia();

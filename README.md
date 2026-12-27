@@ -1,6 +1,6 @@
 # Venezia
 
-App per un viaggio a Venezia: programma, mappe con la posizione, posti dove mangiare e caccia ai leoni di San Marco, con foto e classifica automatica.
+App per un viaggio a Venezia: programma, mappe con la posizione, posti dove mangiare e caccia ai leoni di San Marco, con foto e classifica automatica, e album di famiglia.
 
 - `app/`: la pagina che si apre sul telefono. Funziona anche senza rete.
 - `worker/`: il server (Cloudflare Workers, D1 per i punti, KV per le foto).

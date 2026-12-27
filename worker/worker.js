@@ -1,5 +1,5 @@
 // Server dell'app: serve i file di /app dal repository e gestisce foto e punti.
-// Binding: DB (D1), FOTO (KV), CODICE e CODICE_ARBITRO (segreti).
+// Binding: DB (D1), FOTO (KV), CODICE, CODICE_ARBITRO e CODICE_ALBUM (segreti).
 const REPO = 'https://raw.githubusercontent.com/giovanninidavid/Venezia-2027/main/app';
 const TIPI = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const SQUADRE = ['maschi', 'femmine'];
@@ -67,12 +67,43 @@ async function carica(req, env, q) {
   return json({ ok: true, ts });
 }
 
+// Album: nel corpo prima la miniatura (lunga q.mini byte), poi la foto.
+async function caricaAlbum(req, env, q) {
+  const id = q.get('id') || '', n = Number(q.get('mini')) || 0, adesso = Date.now();
+  if (!UUID.test(id)) return json({ errore: 'Dati mancanti' }, 400);
+  if (Number(req.headers.get('content-length')) > 3e6) return json({ errore: 'Foto troppo grande' }, 413);
+  const dati = await req.arrayBuffer(), jpeg = i => { const b = new Uint8Array(dati, i, 2); return b[0] === 0xff && b[1] === 0xd8; };
+  if (!(n > 1 && n < 2e5 && dati.byteLength > n + 2 && dati.byteLength < 3e6 && jpeg(0) && jpeg(n))) return json({ errore: 'Serve una foto JPEG' }, 400);
+  let ts = Math.round(Number(q.get('ts')));
+  if (!(ts > 1577836800000 && ts < adesso + 864e5)) ts = adesso;
+  await Promise.all([env.FOTO.put(id, dati.slice(n)), env.FOTO.put('m-' + id, dati.slice(0, n))]);
+  await env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts) VALUES(?,?,?)').bind(id, (q.get('chi') || '').slice(0, 20), ts).run();
+  return json({ ok: true });
+}
+
+async function togliAlbum(env, q, arbitro) {
+  const id = q.get('id') || '';
+  const r = await env.DB.prepare('DELETE FROM album WHERE id=? AND (chi=? OR ?)').bind(id, q.get('chi') || '', arbitro ? 1 : 0).run();
+  if (!r.meta.changes) return json({ errore: 'Può toglierla solo chi l’ha messa' }, 403);
+  const gioco = await env.DB.prepare('SELECT 1 FROM foto WHERE id=?').bind(id).first();
+  await Promise.all([env.FOTO.delete('m-' + id), gioco ? null : env.FOTO.delete(id)]);
+  return json({ ok: true });
+}
+
+const condiviso = async env => (await env.DB.prepare("SELECT v FROM meta WHERE k='condiviso'").first())?.v === '1';
+
 async function comanda(req, env) {
   const { azione, id, valore } = await req.json();
   if (azione === 'valida') await env.DB.prepare('UPDATE foto SET ok=? WHERE id=?').bind(valore ? 1 : 0, id).run();
   else if (azione === 'chiuso') await env.DB.prepare('INSERT INTO leoni(id,nome,chiuso,ts) VALUES(?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET chiuso=excluded.chiuso').bind(String(id), valore ? 1 : 0, Date.now()).run();
-  else if (azione === 'azzera') {
-    const f = await env.DB.prepare('SELECT id FROM foto LIMIT 900').all();
+  else if (azione === 'condividi') await env.DB.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES('condiviso',?)").bind(valore ? '1' : '0').run();
+  else if (azione === 'leoniAlbum') {
+    const [c, f, l] = await Promise.all([contenuti(env), env.DB.prepare('SELECT id,leone,chi,ts FROM foto WHERE ok=1').all(), env.DB.prepare('SELECT id,nome FROM leoni WHERE nome IS NOT NULL').all()]);
+    const nomi = Object.fromEntries([...c.leoni.map(x => [x.id, x.tit]), ...l.results.map(x => [x.id, x.nome])]);
+    if (f.results.length) await env.DB.batch(f.results.map(x => env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts,nota) VALUES(?,?,?,?)').bind(x.id, x.chi, x.ts, nomi[x.leone] || null)));
+  } else if (azione === 'azzera') {
+    // Le foto gia' messe nell'album restano.
+    const f = await env.DB.prepare('SELECT id FROM foto WHERE id NOT IN (SELECT id FROM album) LIMIT 900').all();
     await env.DB.batch([env.DB.prepare('DELETE FROM foto'), env.DB.prepare('DELETE FROM leoni')]);
     await Promise.all(f.results.map(x => env.FOTO.delete(x.id)));
   } else return json({ errore: 'Comando sconosciuto' }, 400);
@@ -95,7 +126,22 @@ export default {
       if (!p.startsWith('/api/')) return req.method === 'GET' ? await statico(p) : json({ errore: 'No' }, 405);
       const cod = req.headers.get('x-codice') || '';
       const arbitro = await uguali(cod, env.CODICE_ARBITRO);
-      if (!arbitro && !await uguali(cod, env.CODICE)) return json({ errore: 'Codice sbagliato' }, 401);
+      const ospite = !arbitro && !!env.CODICE_ALBUM && await uguali(cod, env.CODICE_ALBUM);
+      if (!arbitro && !ospite && !await uguali(cod, env.CODICE)) return json({ errore: 'Codice sbagliato' }, 401);
+      const idFoto = /^\/api\/(foto|mini)\//.test(p) && UUID.test(p.slice(10)) ? p.slice(10) : null;
+      // I parenti vedono solo l'album, e solo quando l'arbitro lo apre.
+      if (ospite) {
+        if (!await condiviso(env)) return json({ errore: 'L’album non è aperto' }, 403);
+        if (req.method !== 'GET') return json({ errore: 'No' }, 403);
+        if (p === '/api/contenuti') return json({ ospite: true });
+        if (p !== '/api/album' && !(idFoto && await env.DB.prepare('SELECT 1 FROM album WHERE id=?').bind(idFoto).first())) return json({ errore: 'No' }, 403);
+      }
+      if (req.method === 'GET' && p === '/api/album') {
+        const f = await env.DB.prepare('SELECT id,chi,ts,nota FROM album ORDER BY ts').all();
+        return json({ foto: f.results, ...(arbitro ? { aperto: await condiviso(env), codice: env.CODICE_ALBUM } : {}) });
+      }
+      if (req.method === 'POST' && p === '/api/album') return await caricaAlbum(req, env, url.searchParams);
+      if (req.method === 'POST' && p === '/api/album/togli') return await togliAlbum(env, url.searchParams, arbitro);
       if (req.method === 'GET' && p === '/api/contenuti') {
         const c = await contenuti(env);
         if (!arbitro) delete c.segreto;
@@ -104,8 +150,8 @@ export default {
       }
       if (req.method === 'GET' && p === '/api/stato') return json(await stato(env, url.searchParams.get('squadra'), arbitro));
       if (req.method === 'POST' && p === '/api/foto') return await carica(req, env, url.searchParams);
-      if (req.method === 'GET' && UUID.test(p.slice(10)) && p.startsWith('/api/foto/')) {
-        const f = await env.FOTO.get(p.slice(10), 'stream');
+      if (req.method === 'GET' && idFoto) {
+        const f = (p.startsWith('/api/mini/') && await env.FOTO.get('m-' + idFoto, 'stream')) || await env.FOTO.get(idFoto, 'stream');
         return f ? new Response(f, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800' } }) : json({ errore: 'Foto non trovata' }, 404);
       }
       if (req.method === 'POST' && p === '/api/arbitro') return arbitro ? await comanda(req, env) : json({ errore: 'Solo l’arbitro' }, 403);
