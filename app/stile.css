@@ -45,8 +45,6 @@ ol.tappe{list-style:none;margin:0;padding:0}
 .num.l{background:var(--oro);color:var(--blu)}
 .posto{border-bottom:1.5px solid var(--acqua);padding:14px 0}.posto .ora{display:block}
 .posto .tasti{margin:8px 0 0}
-.uovo{border:4px solid var(--rosso);padding:15px;margin-bottom:12px}
-.uovo b{display:block;font-size:22px;line-height:1.25;font-weight:800}
 .sq{display:flex;margin:0 -16px 6px;color:#fff}
 .sq div{flex:1;padding:12px 16px}.sq b{display:block;font-size:54px;line-height:1;font-weight:800;font-variant-numeric:lining-nums}.sq small{font-size:15px}
 .maschi{background:var(--blu)}.femmine{background:var(--rosso)}
