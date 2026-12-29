@@ -125,7 +125,7 @@ function vGiorni() {
   const ora = g.data === oggi ? g.righe.findLastIndex(r => min(r.ora) <= adesso) : -1;
   const manca = Math.round((new Date(G[0].data) - new Date(oggi)) / 864e5);
   main.innerHTML = `<img class="grande" src="/img/${g.foto}.jpg" alt=""><h1>${es(g.titolo)}</h1>${manca > 0 ? `<p>${manca === 1 ? 'Si parte domani!' : `Mancano ${manca} giorni alla partenza.`}</p>` : ''}${seg(G.map(x => [x.id, x.nome]), giorno)}
-  ${g.righe.map((r, i) => `<div class="riga ${segreti(r).length ? 'leone' : ''} ${i === ora ? 'adesso' : ''}"><time>${r.ora.replace(/^0/, '')}</time><div>${i === ora ? '<span class="ora">Adesso</span>' : ''}<h3>${es(r.cosa)}</h3>${r.testo ? `<p>${es(r.testo)}</p>` : ''}${segreti(r).map(leoneSegreto).join('')}</div></div>`).join('')}
+  ${g.righe.map((r, i) => `<div class="riga ${segreti(r).length ? 'leone' : ''} ${i === ora ? 'adesso' : ''}"><time>${r.ora.replace(/^0/, '')}</time><div>${i === ora ? '<span class="ora">Adesso</span>' : ''}<h3>${es(r.cosa)}</h3>${r.testo ? `<p>${es(r.testo)}</p>` : ''}${r.sfida ? `<div class="sfida"><b>${es(r.sfida.titolo)}</b><p>${es(r.sfida.testo)}</p><details><summary>Scopri chi era</summary><p>${es(r.sfida.risposta)}</p></details></div>` : ''}${segreti(r).map(leoneSegreto).join('')}</div></div>`).join('')}
   ${g.nota ? `<p class="nota">${es(g.nota)}</p>` : ''}<div class="tasti"><button class="b" id="vm">Apri la mappa</button></div>`;
   suSeg(k => { giorno = k; vGiorni(); });
   $('#vm').onclick = () => { mappa = g.mappa; vista = 'mappe'; scrollTo(0, 0); mostra(); };

@@ -83,3 +83,4 @@ dialog.album img{max-height:58vh;object-fit:contain;background:#12131f;min-heigh
 .scelte{display:grid;gap:10px;margin-bottom:14px}.scelte .b{justify-content:flex-start;gap:14px;min-height:64px;font-size:20px}.scelte svg,.tipo svg{width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex:none}.scelte small{margin-left:auto;font-weight:700}
 .tipo{display:flex;gap:8px;align-items:center}.tipo svg{width:24px;height:24px}.tre{margin:12px 0 0}.tre button{font-size:15px}
 .due{display:grid;grid-template-columns:1fr 1fr;gap:10px}.due img{aspect-ratio:1;object-fit:cover;margin:0 0 6px}dialog .griglia{margin:0 0 10px}dialog .griglia img{margin:0}
+.sfida{margin-top:10px;padding:12px 14px;border:2.5px solid var(--rosso)}.sfida>b{color:var(--rosso);font-size:19px}.sfida details{margin:8px 0 0}
