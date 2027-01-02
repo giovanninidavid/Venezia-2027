@@ -18,13 +18,13 @@ async function contenuti(env) {
   return r ? JSON.parse(r.v) : { leoni: [] };
 }
 
-// Primo 2 punti (4 se il libro e' chiuso), secondo 1.
+// Leoni: primo 2 punti (4 se il libro e' chiuso), secondo 1. Tesori: 3 punti a ogni squadra.
 export function classifica(leoni, foto) {
   const punti = { maschi: 0, femmine: 0 }, voci = [];
   for (const l of leoni) {
     const prime = SQUADRE.map(s => foto.filter(f => f.ok && f.leone === l.id && f.squadra === s).sort((a, b) => a.ts - b.ts)[0]).filter(Boolean).sort((a, b) => a.ts - b.ts);
     prime.forEach((f, i) => {
-      const p = i ? 1 : l.chiuso ? 4 : 2;
+      const p = l.tipo === 'tesoro' ? 3 : i ? 1 : l.chiuso ? 4 : 2;
       punti[f.squadra] += p;
       voci.push({ leone: l.id, squadra: f.squadra, foto: f.id, punti: p, ts: f.ts });
     });
@@ -46,12 +46,15 @@ async function stato(env, arbitro) {
   return { ora: Date.now(), ...classifica(leoni, f.results), foto: f.results, leoni };
 }
 
-// Ogni foto e' un leone nuovo (in leoni.nome il tipo di libro); l'arbitro unisce quelle dello stesso leone.
+// I tesori (tipo t-...) stanno nell'elenco dei contenuti. Le altre: ogni foto e' un leone nuovo (in leoni.nome il tipo di libro); l'arbitro unisce quelle dello stesso leone.
 async function carica(req, env, q, io) {
   if (io && (!io.squadra || io.vedetta)) return json({ errore: 'Fotografano solo i capitani' }, 403);
   const id = q.get('id') || '', tipo = TIPI_LEONE.includes(q.get('tipo')) ? q.get('tipo') : 'senza', squadra = io ? io.squadra : q.get('squadra'), chi = io ? io.nome : 'David';
   const eta = Math.min(Math.max(Number(q.get('eta')) || 0, 0), 3 * 864e5);
   if (!UUID.test(id) || !SQUADRE.includes(squadra)) return json({ errore: 'Dati mancanti' }, 400);
+  const t = q.get('tipo') || '', tesoro = t.startsWith('t-');
+  if (tesoro && !(await contenuti(env)).tesori?.some(x => 't-' + x.id === t)) return json({ errore: 'Tesoro sconosciuto' }, 400);
+  const gruppo = tesoro ? t : id;
   const [lat, lon, prec] = ['lat', 'lon', 'prec'].map(k => q.has(k) ? Number(q.get(k)) : NaN);
   const pos = Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [lat, lon, Number.isFinite(prec) ? Math.round(prec) : null] : [null, null, null];
   if (Number(req.headers.get('content-length')) > 2e6) return json({ errore: 'Foto troppo grande' }, 413);
@@ -62,8 +65,8 @@ async function carica(req, env, q, io) {
   await env.FOTO.put(id, dati);
   // Se la stessa foto arriva due volte non cambia nulla.
   if (await env.DB.prepare('SELECT 1 FROM foto WHERE id=?').bind(id).first()) return json({ ok: true, ts });
-  const cmd = [env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(id, tipo, tipo === 'chiuso' ? 1 : 0, ts)];
-  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec) VALUES(?,?,?,?,?,?,1,?,?,?)').bind(id, id, squadra, chi, ts, eta > 60000 ? 1 : 0, ...pos));
+  const cmd = [env.DB.prepare('INSERT OR IGNORE INTO leoni(id,nome,chiuso,ts) VALUES(?,?,?,?)').bind(gruppo, tesoro ? 'tesoro' : tipo, tipo === 'chiuso' ? 1 : 0, ts)];
+  cmd.push(env.DB.prepare('INSERT OR IGNORE INTO foto(id,leone,squadra,chi,ts,tardi,ok,lat,lon,prec) VALUES(?,?,?,?,?,?,1,?,?,?)').bind(id, gruppo, squadra, chi, ts, eta > 60000 ? 1 : 0, ...pos));
   await env.DB.batch(cmd);
   return json({ ok: true, ts });
 }
@@ -96,7 +99,7 @@ const condiviso = async env => (await env.DB.prepare("SELECT v FROM meta WHERE k
 async function comanda(req, env) {
   const { azione, id, valore } = await req.json();
   if (azione === 'valida') await env.DB.prepare('UPDATE foto SET ok=? WHERE id=?').bind(valore ? 1 : 0, id).run();
-  else if (azione === 'tipo' && TIPI_LEONE.includes(valore)) await env.DB.prepare('UPDATE leoni SET nome=?,chiuso=? WHERE id=?').bind(valore, valore === 'chiuso' ? 1 : 0, String(id)).run();
+  else if (azione === 'tipo' && TIPI_LEONE.includes(valore)) await env.DB.prepare('UPDATE leoni SET nome=?,chiuso=? WHERE id=? AND nome<>\'tesoro\'').bind(valore, valore === 'chiuso' ? 1 : 0, String(id)).run();
   else if (azione === 'unisci') await env.DB.batch([
     // id e valore sono due leoni: le foto del primo passano al secondo.
     env.DB.prepare('UPDATE foto SET leone=?1 WHERE leone=?2 AND EXISTS(SELECT 1 FROM leoni WHERE id=?1)').bind(String(valore), String(id)),
@@ -115,6 +118,7 @@ async function comanda(req, env) {
     const [f, l] = await Promise.all([env.DB.prepare('SELECT id,leone,chi,ts FROM foto WHERE ok=1').all(), env.DB.prepare('SELECT id,nome FROM leoni').all()]);
     const testi = { senza: 'Leone senza libro', aperto: 'Leone con il libro aperto', chiuso: 'Leone con il libro chiuso' };
     const nomi = Object.fromEntries(l.results.map(x => [x.id, testi[x.nome]]));
+    for (const x of (await contenuti(env)).tesori || []) nomi['t-' + x.id] = x.tit;
     if (f.results.length) await env.DB.batch(f.results.map(x => env.DB.prepare('INSERT OR IGNORE INTO album(id,chi,ts,nota) VALUES(?,?,?,?)').bind(x.id, x.chi, x.ts, nomi[x.leone] || null)));
   } else if (azione === 'azzera') {
     // Le foto gia' messe nell'album restano.

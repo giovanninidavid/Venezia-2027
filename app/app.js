@@ -211,7 +211,7 @@ const buone = l => S.foto.filter(f => f.ok && f.leone === l.id);
 const coppia = (a, b) => [a.id, b.id].sort().join();
 function forseUguali(l) {
   const no = mem.get('diversi') || [];
-  return S.leoni.filter(x => x.id > l.id && !no.includes(coppia(l, x)) && buone(l).some(a => buone(x).some(b => punto(a) && punto(b) && metri(punto(a), punto(b)) < 60)));
+  return S.leoni.filter(x => x.tipo !== 'tesoro' && x.id > l.id && !no.includes(coppia(l, x)) && buone(l).some(a => buone(x).some(b => punto(a) && punto(b) && metri(punto(a), punto(b)) < 60)));
 }
 function carta(l, n) {
   const foto = buone(l), mia = io.squadra && foto.some(f => f.squadra === io.squadra), vede = io.arbitro || mia || !io.squadra;
@@ -219,27 +219,42 @@ function carta(l, n) {
   ${foto.map(f => { const v = S.voci.find(x => x.foto === f.id); return `<div class="esito">${vede ? `<button data-apri="${f.id}" aria-label="Apri la foto"><img data-f="${f.id}" alt=""></button>` : '<span class="noimg"></span>'}<span>${es(f.chi)}, ${oraDi(f.ts)}${f.tardi ? ' (senza rete)' : ''}${dovEra(f)}</span><span class="pt ${f.squadra}">+${v ? v.punti : 0}</span></div>`; }).join('')}
   ${io.arbitro ? `<div class="seg tre">${Object.entries(TIPI).map(([k, t]) => `<button data-t="${k}" data-l="${l.id}" aria-pressed="${k === l.tipo}">${t}</button>`).join('')}</div>${forseUguali(l).map(x => `<button class="b oro largo" data-u="${l.id},${x.id}">Forse è lo stesso del numero ${numero(x.id)}</button>`).join('')}` : ''}</div></div>`;
 }
-const visibili = () => S.leoni.filter(l => buone(l).length);
+const visibili = () => S.leoni.filter(l => l.tipo !== 'tesoro' && buone(l).length);
 const numero = id => visibili().findIndex(l => l.id === id) + 1;
 function vedetta() {
-  const n = new Set(S.voci.filter(v => v.squadra === io.squadra).map(v => v.leone)).size;
-  return `<p class="nota">La tua squadra ha trovato <b>${n === 1 ? '1 leone' : n + ' leoni'}</b>. Aggiornato alle ${oraDi(S.ora).slice(0, 5)}.</p>`;
+  const v = [...new Set(S.voci.filter(v => v.squadra === io.squadra).map(v => v.leone))], t = v.filter(x => x.startsWith('t-')).length, n = v.length - t;
+  return `<p class="nota">La tua squadra ha trovato <b>${n === 1 ? '1 leone' : n + ' leoni'}</b> e <b>${t === 1 ? '1 tesoro' : t + ' tesori'}</b>. Aggiornato alle ${oraDi(S.ora).slice(0, 5)}.</p>`;
+}
+// Tesori: cose da trovare nei luoghi del viaggio, 3 punti a ogni squadra che le fotografa.
+const aperti = new Set();
+function tesori(sq) {
+  if (!C.tesori?.length) return '';
+  const scatta = gioca() || io.arbitro;
+  return `<h2>I tesori da trovare</h2><p>Non sono leoni. Ognuno vale <b>3 punti</b> per ogni squadra che lo fotografa.</p>${[...new Set(C.tesori.map(t => t.luogo))].map(g => {
+    const qui = C.tesori.filter(t => t.luogo === g), prese = qui.filter(t => buone({ id: 't-' + t.id }).some(f => f.squadra === sq)).length;
+    return `<details data-g="${es(g)}" ${aperti.has(g) ? 'open' : ''}><summary>${es(g)}${sq ? ` <small class="quanti">${prese} su ${qui.length}</small>` : ''}</summary>${qui.map(t => {
+      const id = 't-' + t.id, foto = S.voci.filter(v => v.leone === id).map(v => S.foto.find(f => f.id === v.foto)), mia = foto.some(f => f.squadra === sq), vede = io.arbitro || !io.squadra || mia;
+      return `<div class="tes"><h3 class="tipo">${es(t.tit)}</h3><p>${es(t.testo)}</p>${foto.map(f => `<div class="esito">${vede ? `<button data-apri="${f.id}" aria-label="Apri la foto"><img data-f="${f.id}" alt=""></button>` : '<span class="noimg"></span>'}<span>${es(f.chi)}, ${oraDi(f.ts)}${f.tardi ? ' (senza rete)' : ''}</span><span class="pt ${f.squadra}">+3</span></div>`).join('')}${scatta && !mia ? coda.some(f => f.tipo === id && f.squadra === sq) ? '<p class="nota">Foto in attesa della rete.</p>' : `<label class="b foto ${sq}">Fotografa<input type="file" accept="image/*" capture="environment" data-tipo="${id}" aria-label="Fotografa: ${es(t.tit)}"></label>` : ''}</div>`;
+    }).join('')}</details>`;
+  }).join('')}`;
 }
 function vLeoni() {
   if (!S) { main.innerHTML = '<h1>I leoni</h1><p>Serve la rete per aprire il gioco la prima volta.</p>'; return; }
   const attesa = coda.filter(f => !f.album).length, oggi = giornoDi(Date.now()), diOggi = q => S.voci.filter(v => v.squadra === q && giornoDi(v.ts) === oggi).reduce((s, v) => s + v.punti, 0);
   const { maschi: m, femmine: f } = S.punti, sq = io.arbitro ? perChi : io.squadra, lista = visibili();
-  main.innerHTML = `<h1>Trova i leoni</h1><div class="sq"><div class="maschi">Maschi<b>${m}</b><small>oggi +${diOggi('maschi')}</small></div><div class="femmine">Femmine<b>${f}</b><small>oggi +${diOggi('femmine')}</small></div></div>
+  main.innerHTML = `<h1>Leoni e tesori</h1><div class="sq"><div class="maschi">Maschi<b>${m}</b><small>oggi +${diOggi('maschi')}</small></div><div class="femmine">Femmine<b>${f}</b><small>oggi +${diOggi('femmine')}</small></div></div>
   <p><b>${m === f ? m ? 'Parità!' : 'Il gioco è aperto.' : (m > f ? 'Maschi' : 'Femmine') + ' in testa.'}</b></p>${io.vedetta ? vedetta() : ''}
   ${attesa ? `<div class="attesa">${attesa === 1 ? '1 foto in attesa' : attesa + ' foto in attesa'}: partono da sole appena possibile. <button class="b" id="ri">Riprova ora</button></div>` : ''}
   ${gioca() || io.arbitro ? `<h2>${io.arbitro ? 'Aggiungi una foto' : 'Hai trovato un leone?'}</h2>${io.arbitro ? seg([['maschi', 'Per i maschi'], ['femmine', 'Per le femmine']], perChi) : '<p>Guarda bene il libro, tocca quello giusto e fotografa.</p>'}
   <div class="scelte">${Object.entries(TIPI).map(([k, t]) => `<label class="b foto ${sq}">${libro(k)}<span>${t}</span><small>${k === 'chiuso' ? '4 punti' : '2 punti'}</small><input type="file" accept="image/*" capture="environment" data-tipo="${k}"></label>`).join('')}</div>` : ''}
+  ${tesori(sq)}
   <details><summary>Regole</summary>${C.regole}</details>
   <h2>Leoni trovati</h2>${lista.map((l, i) => carta(l, i + 1)).reverse().join('') || '<p>Ancora nessuno.</p>'}
   ${io.arbitro ? `<details><summary>I leoni che conosci</summary><p>Questa lista la vedi solo tu.</p>${C.leoni.map(l => `<p><b>${es(l.id)}. ${es(l.tit)}</b><br>${es(l.soluzione)}</p>`).join('')}</details><h2>Arbitro</h2><p>Toccando una foto puoi annullarla o dire che è lo stesso leone di un’altra. Prima di partire azzera le prove.</p><button class="b vuoto largo" id="annullate">Foto annullate</button><button class="b vuoto largo" id="zero">Azzera la partita</button>` : ''}`;
   main.querySelectorAll('[data-f]').forEach(metti);
   suSeg(k => { perChi = k; vLeoni(); });
   main.querySelectorAll('[data-tipo]').forEach(i => i.onchange = () => i.files[0] && invia(i.files[0], i.dataset.tipo, sq));
+  main.querySelectorAll('[data-g]').forEach(d => d.ontoggle = () => aperti[d.open ? 'add' : 'delete'](d.dataset.g));
   main.querySelectorAll('[data-apri]').forEach(b => b.onclick = () => apriFoto(b.dataset.apri));
   main.querySelectorAll('[data-t]').forEach(b => b.onclick = () => comando({ azione: 'tipo', id: b.dataset.l, valore: b.dataset.t }));
   main.querySelectorAll('[data-u]').forEach(b => b.onclick = () => confronta(...b.dataset.u.split(',')));
@@ -259,8 +274,8 @@ function confronta(a, b) {
 }
 async function comando(o) { try { await api('arbitro', { method: 'POST', body: JSON.stringify(o) }); await aggiorna(); ridisegnaGioco(); } catch { avviso('Non riuscito: controlla la rete.'); ridisegnaGioco(); } }
 function apriFoto(id) {
-  const f = S.foto.find(x => x.id === id), altri = io.arbitro ? visibili().filter(l => l.id !== f.leone) : []; dlg.className = '';
-  dlg.innerHTML = `<img alt="Foto di ${es(f.chi)}"><p><b>${es(f.chi)}</b>, ${new Date(f.ts).toLocaleDateString('it-IT', { timeZone: ROMA })} alle ${oraDi(f.ts)}</p>${io.arbitro && f.lat != null ? `<a class="b vuoto largo" href="https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lon}" target="_blank" rel="noopener">Dove è stata scattata</a>` : ''}${io.arbitro ? `${altri.length ? `<h2>È lo stesso leone di…</h2><div class="griglia">${altri.map(l => `<button data-c="${l.id}" aria-label="Numero ${numero(l.id)}"><img data-f="${buone(l)[0].id}" alt=""></button>`).join('')}</div>` : ''}${buone({ id: f.leone }).length > 1 ? '<button class="b vuoto largo" id="sep">È un altro leone: separa</button>' : ''}<button class="b femmine largo" id="no">Annulla questa foto</button>` : ''}<button class="b largo" data-x>Chiudi</button>`;
+  const f = S.foto.find(x => x.id === id), tes = f.leone.startsWith('t-'), altri = io.arbitro && !tes ? visibili().filter(l => l.id !== f.leone) : []; dlg.className = '';
+  dlg.innerHTML = `<img alt="Foto di ${es(f.chi)}"><p><b>${es(f.chi)}</b>, ${new Date(f.ts).toLocaleDateString('it-IT', { timeZone: ROMA })} alle ${oraDi(f.ts)}</p>${io.arbitro && f.lat != null ? `<a class="b vuoto largo" href="https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lon}" target="_blank" rel="noopener">Dove è stata scattata</a>` : ''}${io.arbitro ? `${altri.length ? `<h2>È lo stesso leone di…</h2><div class="griglia">${altri.map(l => `<button data-c="${l.id}" aria-label="Numero ${numero(l.id)}"><img data-f="${buone(l)[0].id}" alt=""></button>`).join('')}</div>` : ''}${!tes && buone({ id: f.leone }).length > 1 ? '<button class="b vuoto largo" id="sep">È un altro leone: separa</button>' : ''}<button class="b femmine largo" id="no">Annulla questa foto</button>` : ''}<button class="b largo" data-x>Chiudi</button>`;
   const i = $('img', dlg); i.dataset.f = id; metti(i);
   dlg.querySelectorAll('.griglia [data-f]').forEach(metti);
   dlg.querySelectorAll('[data-c]').forEach(b => b.onclick = () => confronta(f.leone, b.dataset.c));
